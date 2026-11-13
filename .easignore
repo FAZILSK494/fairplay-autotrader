@@ -1,0 +1,8 @@
+node_modules
+.git
+fairplay-autotrader.apk
+*.apk
+dist
+web-build
+.expo
+

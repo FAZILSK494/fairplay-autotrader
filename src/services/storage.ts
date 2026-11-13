@@ -2,28 +2,28 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AutoStakeRule, ActivePosition, ExecutionLog, UserWallet, TelegramConfig, SoundConfig, ProRiskGuardsConfig, StealthTrafficConfig } from '../types';
 
 const KEYS = {
-  WALLET: '@macbook_wallet',
-  RULES: '@macbook_rules',
-  POSITIONS: '@macbook_positions',
-  LOGS: '@macbook_logs',
-  CONFIG: '@macbook_config',
-  TELEGRAM: '@macbook_telegram_config',
-  SOUND: '@macbook_sound_config',
-  PRO_GUARDS: '@macbook_pro_guards',
-  STEALTH: '@macbook_stealth_config',
-  APP_MODE: '@macbook_app_mode',
+  WALLET: '@fairplay_wallet',
+  RULES: '@fairplay_rules',
+  POSITIONS: '@fairplay_positions',
+  LOGS: '@fairplay_logs',
+  CONFIG: '@fairplay_config',
+  TELEGRAM: '@fairplay_telegram_config',
+  SOUND: '@fairplay_sound_config',
+  PRO_GUARDS: '@fairplay_pro_guards',
+  STEALTH: '@fairplay_stealth_config',
+  APP_MODE: '@fairplay_app_mode',
 };
 
 export const defaultWallet: UserWallet = {
-  aid: 'DEMO_USER_99',
-  username: 'TraderDemo',
-  balance: 25000,
+  aid: '',
+  username: '',
+  balance: 0,
   exposure: 0,
-  availableBalance: 25000,
+  availableBalance: 0,
   currency: 'INR',
   jwtToken: '',
   isLoggedIn: false,
-  isSimulationMode: true,
+  isSimulationMode: false,
 };
 
 export const defaultTelegramConfig: TelegramConfig = {
@@ -63,8 +63,25 @@ export const defaultStealthConfig: StealthTrafficConfig = {
 export const storageService = {
   async getWallet(): Promise<UserWallet> {
     try {
-      const data = await AsyncStorage.getItem(KEYS.WALLET);
-      return data ? JSON.parse(data) : defaultWallet;
+      let data = await AsyncStorage.getItem(KEYS.WALLET);
+      if (!data) {
+        data = await AsyncStorage.getItem('@macbook_wallet');
+      }
+      if (data) {
+        const parsed = JSON.parse(data);
+        if (parsed) {
+          if (!parsed.isLoggedIn || parsed.username === 'TraderDemo' || parsed.username === 'FAZILSK11' || parsed.username === 'Simulation Trader') {
+            if (!parsed.isLoggedIn) {
+              parsed.username = '';
+              parsed.aid = '';
+              parsed.balance = 0;
+              parsed.availableBalance = 0;
+            }
+          }
+          return parsed;
+        }
+      }
+      return defaultWallet;
     } catch {
       return defaultWallet;
     }

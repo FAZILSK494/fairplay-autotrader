@@ -159,6 +159,22 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
               var u = (window.sessionStorage && sessionStorage.getItem('username')) ||
                       (window.localStorage && localStorage.getItem('username')) || '';
 
+              try {
+                var upd = localStorage.getItem('userProfileDetails');
+                if (upd) {
+                  var p = JSON.parse(upd);
+                  if (p) {
+                    var candidate = p.userName || p.loginName || p.mobile || p.memberCode;
+                    if (candidate) {
+                      candidate = String(candidate);
+                      if (candidate.indexOf('.') !== -1) candidate = candidate.split('.').pop();
+                      if (candidate.indexOf('91_') === 0) candidate = candidate.replace('91_', '');
+                      u = candidate;
+                    }
+                  }
+                }
+              } catch(_) {}
+
               if (t && t.length > 20) {
                 sendSyncToNative(t, a, u);
               }
@@ -170,7 +186,7 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
             var origSessionSet = window.sessionStorage.setItem;
             window.sessionStorage.setItem = function(k, v) {
               origSessionSet.apply(this, arguments);
-              if (k === 'ROYAL_TOKEN' || k === 'jwt_token' || k === 'token' || k === 'aid' || k === 'username') {
+              if (k === 'ROYAL_TOKEN' || k === 'userProfileDetails' || k === 'jwt_token' || k === 'token' || k === 'aid' || k === 'username') {
                 scanForAuth();
               }
             };
@@ -181,7 +197,7 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
             var origLocalSet = window.localStorage.setItem;
             window.localStorage.setItem = function(k, v) {
               origLocalSet.apply(this, arguments);
-              if (k === 'ROYAL_TOKEN' || k === 'jwt_token' || k === 'token' || k === 'aid' || k === 'username') {
+              if (k === 'ROYAL_TOKEN' || k === 'userProfileDetails' || k === 'jwt_token' || k === 'token' || k === 'aid' || k === 'username') {
                 scanForAuth();
               }
             };

@@ -203,6 +203,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
 
     if (res.success && token) {
       let aid = res.memberCode || ('user_' + username.trim());
+      const cleanUser = res.username || username.trim();
 
       setStatusMessage('Syncing live wallet balance...');
 
@@ -210,7 +211,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
       const balanceRes = await fairplayApi.getBalance(aid, token);
 
       botEngine.updateWallet({
-        username: res.memberCode || username.trim(),
+        username: cleanUser,
         jwtToken: token,
         aid,
         isLoggedIn: true,
@@ -222,7 +223,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
         isSimulationMode: false,
       });
 
-      setStatusMessage(`Connected successfully! Welcome @${res.memberCode || username.trim()}. Real balance: ₹${(balanceRes.balance || 0).toLocaleString('en-IN')}`);
+      setStatusMessage(`Connected successfully! Welcome @${cleanUser}. Real balance: ₹${(balanceRes.balance || 0).toLocaleString('en-IN')}`);
     } else {
       setStatusMessage('Error: ' + (res.error || 'Authentication rejected by Fairplay'));
     }
@@ -283,7 +284,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
         <View style={styles.statusRow}>
           <View style={[styles.statusDot, { backgroundColor: wallet.isLoggedIn ? Colors.profit : Colors.warning }]} />
           <Text style={styles.statusText}>
-            {wallet.isLoggedIn ? `Authenticated as @${wallet.username}` : 'Demo / Paper-Trading Mode'}
+            {wallet.isLoggedIn ? `Authenticated as @${wallet.username}` : (wallet.isSimulationMode && wallet.username ? `Demo Simulator (@${wallet.username})` : 'Not Logged In (Please log in below)')}
           </Text>
         </View>
 

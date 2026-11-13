@@ -25,14 +25,22 @@ export const Header: React.FC<HeaderProps> = ({
   appMode = 'AUTO',
   onToggleAppMode,
 }) => {
-  const displayUsername = (wallet.username && wallet.username !== 'Simulation Trader')
-    ? wallet.username.toUpperCase()
-    : (wallet.isLoggedIn ? 'DEMO_USER' : 'FAZILSK11');
+  const rawUser = wallet.username ? wallet.username.trim() : '';
+  let cleanUser = rawUser;
+  if (cleanUser.includes('.')) cleanUser = cleanUser.split('.').pop() || cleanUser;
+  if (cleanUser.startsWith('91_')) cleanUser = cleanUser.replace('91_', '');
+  if (cleanUser.startsWith('user_')) cleanUser = cleanUser.replace('user_', '');
 
-  const formattedBal = wallet.balance.toLocaleString('en-IN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  const displayUsername = wallet.isLoggedIn && cleanUser
+    ? cleanUser.toUpperCase()
+    : (wallet.isSimulationMode ? 'DEMO SIMULATOR' : 'NOT LOGGED IN');
+
+  const formattedBal = wallet.isLoggedIn || wallet.isSimulationMode
+    ? wallet.balance.toLocaleString('en-IN', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })
+    : '--';
 
   const formattedExp = (wallet.exposure || 0).toLocaleString('en-IN', {
     minimumFractionDigits: 2,
@@ -41,9 +49,9 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <View style={styles.container}>
-      {/* Top MacBook365 Navbar */}
+      {/* Top Fairplay Navbar */}
       <View style={styles.topRow}>
-        {/* Left: Hamburger + MACBOOK Logo */}
+        {/* Left: Hamburger + FAIRPLAY Logo */}
         <View style={styles.leftSection}>
           <TouchableOpacity 
             style={styles.hamburgerBtn}

@@ -123,6 +123,7 @@ export const fairplayApi = {
     data?: any;
     token?: string;
     memberCode?: string;
+    username?: string;
     balance?: number;
     error?: string;
   }> {
@@ -145,15 +146,27 @@ export const fairplayApi = {
           c: '',
         };
 
-        const response = await axios.post(`${FAIRPLAY_API_BASE}/auth/login`, payload, {
-          headers: getStandardHeaders(),
-          timeout: 12000,
-        });
+        let response: any;
+        try {
+          response = await axios.post(`${FAIRPLAY_API_BASE}/auth/b2b/login`, payload, {
+            headers: getStandardHeaders(),
+            timeout: 12000,
+          });
+        } catch (b2bErr: any) {
+          if (b2bErr.response?.status === 404) {
+            response = await axios.post(`${FAIRPLAY_API_BASE}/auth/login`, payload, {
+              headers: getStandardHeaders(),
+              timeout: 12000,
+            });
+          } else {
+            throw b2bErr;
+          }
+        }
 
         const resData = response.data;
         const token =
-          response.headers['authorization'] ||
-          response.headers['Authorization'] ||
+          response.headers?.['authorization'] ||
+          response.headers?.['Authorization'] ||
           resData?.data?.token ||
           resData?.result?.token ||
           resData?.token;
@@ -166,6 +179,7 @@ export const fairplayApi = {
           let balance = Number(
             resData?.data?.balance ?? resData?.result?.userProfile?.balance ?? 0
           );
+          let cleanUsername = rawUsername.trim();
 
           if (token && typeof token === 'string' && token.includes('.')) {
             try {
@@ -190,6 +204,12 @@ export const fairplayApi = {
                   if (decoded.balance !== undefined && !balance) {
                     balance = Number(decoded.balance);
                   }
+                  if (decoded.loginName && typeof decoded.loginName === 'string') {
+                    let ln = decoded.loginName;
+                    if (ln.startsWith('b') && ln.includes('.')) ln = ln.slice(4);
+                    if (ln.startsWith('91_')) ln = ln.slice(3);
+                    if (ln) cleanUsername = ln;
+                  }
                 }
               }
             } catch {}
@@ -199,6 +219,7 @@ export const fairplayApi = {
             success: true,
             token,
             memberCode: memberCode || userCandidate,
+            username: cleanUsername,
             balance,
             data: resData,
           };
@@ -269,7 +290,7 @@ export const fairplayApi = {
         success: true,
         token: demoToken,
         aid: 'DEMO_USER_01',
-        username: 'FP_DEMO_TRADER',
+        username: 'DEMO TRADER',
         balance: 100000,
       };
     } catch (err: any) {

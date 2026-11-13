@@ -55,15 +55,15 @@ class BotEngine {
   private positions: ActivePosition[] = [];
   private logs: ExecutionLog[] = [];
   private wallet: UserWallet = {
-    aid: 'DEMO_USER_99',
-    username: 'TraderDemo',
-    balance: 25000,
+    aid: '',
+    username: '',
+    balance: 0,
     exposure: 0,
-    availableBalance: 25000,
+    availableBalance: 0,
     currency: 'INR',
     jwtToken: '',
     isLoggedIn: false,
-    isSimulationMode: true,
+    isSimulationMode: false,
   };
 
   private events: EventData[] = [];
@@ -143,11 +143,16 @@ class BotEngine {
       console.warn('[botEngine] Could not decode synced JWT:', e);
     }
 
+    let cleanUser = username ? String(username).trim() : '';
+    if (cleanUser.includes('.')) cleanUser = cleanUser.split('.').pop() || cleanUser;
+    if (cleanUser.startsWith('91_')) cleanUser = cleanUser.replace('91_', '');
+    if (cleanUser.startsWith('user_')) cleanUser = cleanUser.replace('user_', '');
+
     this.wallet = {
       ...this.wallet,
       jwtToken: data.jwtToken,
-      aid: aid || this.wallet.aid || 'user_' + (username || 'active'),
-      username: username || this.wallet.username || 'FairplayTrader',
+      aid: aid || this.wallet.aid || (cleanUser ? 'user_' + cleanUser : ''),
+      username: cleanUser || this.wallet.username || '',
       isLoggedIn: true,
       sessionExpired: false,
       sessionExpiredReason: undefined,
