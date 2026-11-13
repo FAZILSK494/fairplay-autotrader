@@ -31,6 +31,12 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "22407f23-7a10-4cf9-89eb-beaaac3e562c"
+      }
+    },
+    "owner": "fazilsk"
   }
 }
