@@ -195,6 +195,13 @@ export interface UserWallet {
   lastSessionCheck?: number;
 }
 
+export interface SavedCredentials {
+  username: string;
+  password?: string;
+  rememberCredentials: boolean;
+  savedAt?: number;
+}
+
 export interface ApiConfig {
   baseUrlApi: string;
   baseUrlCatalog: string;

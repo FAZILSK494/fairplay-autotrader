@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { AutoStakeRule, ActivePosition, ExecutionLog, UserWallet, TelegramConfig, SoundConfig, ProRiskGuardsConfig, StealthTrafficConfig } from '../types';
+import { AutoStakeRule, ActivePosition, ExecutionLog, UserWallet, TelegramConfig, SoundConfig, ProRiskGuardsConfig, StealthTrafficConfig, SavedCredentials } from '../types';
 
 const KEYS = {
   WALLET: '@fairplay_wallet',
@@ -12,6 +12,7 @@ const KEYS = {
   PRO_GUARDS: '@fairplay_pro_guards',
   STEALTH: '@fairplay_stealth_config',
   APP_MODE: '@fairplay_app_mode',
+  SAVED_CREDENTIALS: '@fairplay_saved_credentials',
 };
 
 export const defaultWallet: UserWallet = {
@@ -247,6 +248,41 @@ export const storageService = {
       await AsyncStorage.setItem(KEYS.APP_MODE, mode);
     } catch (e) {
       console.error('Failed to save app mode:', e);
+    }
+  },
+
+  async getSavedCredentials(): Promise<SavedCredentials> {
+    try {
+      const data = await AsyncStorage.getItem(KEYS.SAVED_CREDENTIALS);
+      if (data) {
+        return JSON.parse(data);
+      }
+    } catch (e) {
+      console.warn('Failed to retrieve saved credentials:', e);
+    }
+    return { username: '', password: '', rememberCredentials: false };
+  },
+
+  async saveCredentials(credentials: SavedCredentials): Promise<void> {
+    try {
+      if (credentials.rememberCredentials) {
+        await AsyncStorage.setItem(KEYS.SAVED_CREDENTIALS, JSON.stringify({
+          ...credentials,
+          savedAt: Date.now(),
+        }));
+      } else {
+        await AsyncStorage.removeItem(KEYS.SAVED_CREDENTIALS);
+      }
+    } catch (e) {
+      console.error('Failed to save credentials:', e);
+    }
+  },
+
+  async clearSavedCredentials(): Promise<void> {
+    try {
+      await AsyncStorage.removeItem(KEYS.SAVED_CREDENTIALS);
+    } catch (e) {
+      console.error('Failed to clear saved credentials:', e);
     }
   },
 };

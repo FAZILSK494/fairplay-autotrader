@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity, Switch } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity, Switch, Alert, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Colors } from '../theme/colors';
 import { botEngine } from '../services/botEngine';
@@ -16,6 +16,11 @@ interface SettingsScreenProps {
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
   const [username, setUsername] = useState(wallet.username || '');
   const [password, setPassword] = useState('');
+  const [rememberCredentials, setRememberCredentials] = useState(true);
+  const [credentialsError, setCredentialsError] = useState<string | null>(null);
+  const [credentialsSuccess, setCredentialsSuccess] = useState<string | null>(null);
+  const [isPasswordVisible, setIsPasswordVisible] = useState(false);
+  const [hasSavedCredentials, setHasSavedCredentials] = useState(false);
   const [jwtToken, setJwtToken] = useState(wallet.jwtToken || '');
   const [isConnecting, setIsConnecting] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -47,8 +52,31 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
   );
   const [customSecToast, setCustomSecToast] = useState<string | null>(null);
 
+  const showNotificationAlert = (title: string, message: string) => {
+    if (Platform.OS === 'web') {
+      try {
+        window.alert(`${title}\n\n${message}`);
+      } catch {
+        alert(`${title}\n\n${message}`);
+      }
+    } else {
+      Alert.alert(title, message, [{ text: 'OK' }]);
+    }
+  };
+
   useEffect(() => {
     (async () => {
+      // Load saved credentials
+      const savedCreds = await storageService.getSavedCredentials();
+      if (savedCreds.username) {
+        setUsername(savedCreds.username);
+        if (savedCreds.password) {
+          setPassword(savedCreds.password);
+        }
+        setRememberCredentials(savedCreds.rememberCredentials ?? true);
+        setHasSavedCredentials(true);
+      }
+
       const tc = telegramService.getConfig();
       setTelegramConfig(tc);
       const sc = soundService.getConfig();
@@ -187,8 +215,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
   };
 
   const handleConnectWithCredentials = async () => {
-    if (!username || !password) {
-      alert('Please enter your Fairplay mobile number / username and password');
+    setCredentialsError(null);
+    setCredentialsSuccess(null);
+
+    const cleanUser = username.trim();
+    const cleanPass = password.trim();
+
+    if (!cleanUser || !cleanPass) {
+      const err = 'Please enter both your Fairplay Mobile Number / Username and Password.';
+      setCredentialsError(err);
+      showNotificationAlert('Missing Credentials', err);
       return;
     }
 
@@ -196,48 +232,108 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
     setIsConnecting(true);
     setStatusMessage('Authenticating with Fairplay...');
 
-    const res = await fairplayApi.login(username.trim(), password);
-    setIsConnecting(false);
+    try {
+      const res = await fairplayApi.login(cleanUser, cleanPass);
+      setIsConnecting(false);
 
-    const token = res.token || (typeof res.data === 'string' ? res.data : (res.data?.token || res.data?.jwt_token));
+      const token = res.token || (typeof res.data === 'string' ? res.data : (res.data?.token || res.data?.jwt_token));
 
-    if (res.success && token) {
-      let aid = res.memberCode || ('user_' + username.trim());
-      const cleanUser = res.username || username.trim();
+      if (res.success && token) {
+        let aid = res.memberCode || ('user_' + cleanUser);
+        const cleanUserDisplay = res.username || cleanUser;
 
-      setStatusMessage('Syncing live wallet balance...');
+        // Auto-save credentials if remember toggle is checked
+        if (rememberCredentials) {
+          await storageService.saveCredentials({
+            username: cleanUser,
+            password: cleanPass,
+            rememberCredentials: true,
+          });
+          setHasSavedCredentials(true);
+        } else {
+          await storageService.clearSavedCredentials();
+          setHasSavedCredentials(false);
+        }
 
-      // Fetch real balance from Fairplay wallet
-      const balanceRes = await fairplayApi.getBalance(aid, token);
-      const realBal = balanceRes.success
-        ? balanceRes.balance
-        : (res.balance || botEngine.getWallet().balance || 0);
-      const realExp = balanceRes.success
-        ? (balanceRes.exposure || 0)
-        : (botEngine.getWallet().exposure || 0);
-      const realAvail = balanceRes.success
-        ? balanceRes.availableBalance
-        : Math.max(0, realBal - realExp);
+        setStatusMessage('Syncing live wallet balance...');
 
-      botEngine.updateWallet({
-        username: cleanUser,
-        jwtToken: token,
-        aid,
-        isLoggedIn: true,
-        sessionExpired: false,
-        sessionExpiredReason: undefined,
-        balance: realBal,
-        availableBalance: realAvail,
-        exposure: realExp,
-        isSimulationMode: false,
-      });
+        // Fetch real balance from Fairplay wallet
+        const balanceRes = await fairplayApi.getBalance(aid, token);
+        const realBal = balanceRes.success
+          ? balanceRes.balance
+          : (res.balance || botEngine.getWallet().balance || 0);
+        const realExp = balanceRes.success
+          ? (balanceRes.exposure || 0)
+          : (botEngine.getWallet().exposure || 0);
+        const realAvail = balanceRes.success
+          ? balanceRes.availableBalance
+          : Math.max(0, realBal - realExp);
 
-      botEngine.fetchRealLiveEvents();
+        botEngine.updateWallet({
+          username: cleanUserDisplay,
+          jwtToken: token,
+          aid,
+          isLoggedIn: true,
+          sessionExpired: false,
+          sessionExpiredReason: undefined,
+          balance: realBal,
+          availableBalance: realAvail,
+          exposure: realExp,
+          isSimulationMode: false,
+        });
 
-      setStatusMessage(`Connected successfully! Welcome @${cleanUser}. Real balance: ₹${realBal.toLocaleString('en-IN')}`);
-    } else {
-      setStatusMessage('Error: ' + (res.error || 'Authentication rejected by Fairplay'));
+        botEngine.fetchRealLiveEvents();
+
+        const successMsg = `Connected successfully! Welcome @${cleanUserDisplay}. Real balance: ₹${realBal.toLocaleString('en-IN')}`;
+        setStatusMessage(successMsg);
+        setCredentialsSuccess(successMsg);
+        showNotificationAlert('Login Successful', `Authenticated as @${cleanUserDisplay}\nLive Balance: ₹${realBal.toLocaleString('en-IN')}`);
+      } else {
+        const errorMsg = res.error || 'Login failed. Invalid credentials or rejected by Fairplay.';
+        setCredentialsError(errorMsg);
+        setStatusMessage('Error: ' + errorMsg);
+        showNotificationAlert('Login Failed', errorMsg);
+      }
+    } catch (err: any) {
+      setIsConnecting(false);
+      const errorMsg = err.message || 'Authentication error. Please check your network connection.';
+      setCredentialsError(errorMsg);
+      setStatusMessage('Error: ' + errorMsg);
+      showNotificationAlert('Login Error', errorMsg);
     }
+  };
+
+  const handleSaveCredentialsOnly = async () => {
+    const cleanUser = username.trim();
+    const cleanPass = password.trim();
+
+    if (!cleanUser) {
+      const err = 'Please enter your Mobile Number or Username to save.';
+      setCredentialsError(err);
+      showNotificationAlert('Cannot Save', err);
+      return;
+    }
+
+    await storageService.saveCredentials({
+      username: cleanUser,
+      password: cleanPass,
+      rememberCredentials: true,
+    });
+    setRememberCredentials(true);
+    setHasSavedCredentials(true);
+    setCredentialsError(null);
+    setCredentialsSuccess('Credentials saved on device! Auto-fill enabled for future logins.');
+    showNotificationAlert('Credentials Saved', 'Username and password have been saved securely on this device.');
+  };
+
+  const handleClearCredentials = async () => {
+    await storageService.clearSavedCredentials();
+    setUsername('');
+    setPassword('');
+    setHasSavedCredentials(false);
+    setCredentialsError(null);
+    setCredentialsSuccess('Saved credentials have been removed from this device.');
+    showNotificationAlert('Cleared', 'Saved credentials have been cleared.');
   };
 
   const handleSaveDirectToken = async () => {
@@ -378,20 +474,54 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
 
       {/* Fairplay Credentials Login */}
       <View style={styles.card}>
-        <Text style={styles.sectionHeader}>FAIRPLAY1.WS CREDENTIALS</Text>
+        <View style={styles.credsHeaderRow}>
+          <Text style={[styles.sectionHeader, { marginBottom: 0 }]}>FAIRPLAY1.WS CREDENTIALS</Text>
+          {hasSavedCredentials && (
+            <View style={styles.savedBadge}>
+              <Ionicons name="checkmark-circle" size={12} color={Colors.profit} />
+              <Text style={styles.savedBadgeText}>Saved on device</Text>
+            </View>
+          )}
+        </View>
         <Text style={styles.sectionDesc}>
           Log in with your existing fairplay1.ws player credentials to automate real exchange bets, instant runs, and auto-cashout.
         </Text>
+
+        {/* Dedicated In-Card Error Banner */}
+        {credentialsError && (
+          <View style={styles.cardErrorBox}>
+            <Ionicons name="alert-circle" size={18} color="#ef4444" style={{ marginTop: 2 }} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.cardErrorTitle}>LOGIN FAILED</Text>
+              <Text style={styles.cardErrorText}>{credentialsError}</Text>
+            </View>
+          </View>
+        )}
+
+        {/* Dedicated In-Card Success Banner */}
+        {credentialsSuccess && (
+          <View style={styles.cardSuccessBox}>
+            <Ionicons name="checkmark-circle" size={18} color="#10b981" style={{ marginTop: 2 }} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.cardSuccessTitle}>AUTHENTICATED</Text>
+              <Text style={styles.cardSuccessText}>{credentialsSuccess}</Text>
+            </View>
+          </View>
+        )}
 
         <View style={styles.inputGroup}>
           <Text style={styles.inputLabel}>USERNAME / MOBILE NUMBER</Text>
           <TextInput
             style={styles.textInput}
             value={username}
-            onChangeText={setUsername}
+            onChangeText={(val) => {
+              setUsername(val);
+              setCredentialsError(null);
+            }}
             placeholder="Mobile Number (e.g. 8885671943) or User ID"
             placeholderTextColor={Colors.textMuted}
             autoCapitalize="none"
+            autoCorrect={false}
           />
           <Text style={{ color: Colors.textMuted, fontSize: 10, marginTop: 4 }}>
             💡 Indian 10-digit mobile numbers are automatically formatted with country code (91_xxxxxxxxxx)
@@ -400,26 +530,96 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
 
         <View style={styles.inputGroup}>
           <Text style={styles.inputLabel}>PASSWORD</Text>
-          <TextInput
-            style={styles.textInput}
-            value={password}
-            onChangeText={setPassword}
-            placeholder="••••••••••••"
-            placeholderTextColor={Colors.textMuted}
-            secureTextEntry
+          <View style={styles.passwordInputRow}>
+            <TextInput
+              style={styles.passwordInput}
+              value={password}
+              onChangeText={(val) => {
+                setPassword(val);
+                setCredentialsError(null);
+              }}
+              placeholder="••••••••••••"
+              placeholderTextColor={Colors.textMuted}
+              secureTextEntry={!isPasswordVisible}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            <TouchableOpacity
+              style={styles.passwordToggleBtn}
+              onPress={() => setIsPasswordVisible(!isPasswordVisible)}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            >
+              <Ionicons
+                name={isPasswordVisible ? 'eye-off-outline' : 'eye-outline'}
+                size={18}
+                color={Colors.primary}
+              />
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {/* Save / Remember Credentials Toggle */}
+        <View style={styles.rememberRow}>
+          <View style={{ flex: 1, marginRight: 12 }}>
+            <Text style={styles.rememberTitle}>Save Username & Password</Text>
+            <Text style={styles.rememberSubtitle}>Keep credentials securely stored on device for fast auto-fill</Text>
+          </View>
+          <Switch
+            value={rememberCredentials}
+            onValueChange={async (val) => {
+              setRememberCredentials(val);
+              if (!val) {
+                await storageService.clearSavedCredentials();
+                setHasSavedCredentials(false);
+              } else if (username.trim()) {
+                await storageService.saveCredentials({
+                  username: username.trim(),
+                  password: password.trim(),
+                  rememberCredentials: true,
+                });
+                setHasSavedCredentials(true);
+              }
+            }}
+            trackColor={{ false: '#374151', true: Colors.primary }}
+            thumbColor="#fff"
           />
         </View>
 
+        {/* Primary Connect Button */}
         <TouchableOpacity 
           style={styles.connectBtn}
           onPress={handleConnectWithCredentials}
           disabled={isConnecting}
+          activeOpacity={0.8}
         >
           <Ionicons name="log-in-outline" size={16} color="#000" />
           <Text style={styles.connectBtnText}>
             {isConnecting ? 'AUTHENTICATING...' : 'CONNECT & SYNC ACCOUNT'}
           </Text>
         </TouchableOpacity>
+
+        {/* Secondary Save & Clear Options */}
+        <View style={styles.credsActionRow}>
+          <TouchableOpacity
+            style={styles.saveCredsBtn}
+            onPress={handleSaveCredentialsOnly}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="save-outline" size={14} color={Colors.primary} />
+            <Text style={styles.saveCredsBtnText}>SAVE CREDENTIALS</Text>
+          </TouchableOpacity>
+
+          {(username.length > 0 || password.length > 0 || hasSavedCredentials) && (
+            <TouchableOpacity
+              style={styles.clearCredsBtn}
+              onPress={handleClearCredentials}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="trash-outline" size={14} color="#ef4444" />
+              <Text style={styles.clearCredsBtnText}>CLEAR</Text>
+            </TouchableOpacity>
+          )}
+        </View>
       </View>
 
       {/* Direct JWT Token Input */}
@@ -1292,6 +1492,159 @@ const styles = StyleSheet.create({
     fontSize: 11,
     height: 70,
     textAlignVertical: 'top',
+  },
+  credsHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 6,
+  },
+  savedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(16, 185, 129, 0.15)',
+    borderWidth: 1,
+    borderColor: 'rgba(16, 185, 129, 0.35)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 12,
+    gap: 4,
+  },
+  savedBadgeText: {
+    color: Colors.profit,
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  cardErrorBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: 'rgba(239, 68, 68, 0.15)',
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.4)',
+    borderRadius: 8,
+    padding: 10,
+    marginBottom: 12,
+    gap: 8,
+  },
+  cardErrorTitle: {
+    color: '#ef4444',
+    fontSize: 11,
+    fontWeight: '800',
+    marginBottom: 2,
+    letterSpacing: 0.5,
+  },
+  cardErrorText: {
+    color: '#fca5a5',
+    fontSize: 11,
+    lineHeight: 16,
+    fontWeight: '600',
+  },
+  cardSuccessBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: 'rgba(16, 185, 129, 0.15)',
+    borderWidth: 1,
+    borderColor: 'rgba(16, 185, 129, 0.4)',
+    borderRadius: 8,
+    padding: 10,
+    marginBottom: 12,
+    gap: 8,
+  },
+  cardSuccessTitle: {
+    color: '#10b981',
+    fontSize: 11,
+    fontWeight: '800',
+    marginBottom: 2,
+    letterSpacing: 0.5,
+  },
+  cardSuccessText: {
+    color: '#a7f3d0',
+    fontSize: 11,
+    lineHeight: 16,
+    fontWeight: '600',
+  },
+  passwordInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: Colors.backgroundElevated,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: Colors.surfaceBorder,
+  },
+  passwordInput: {
+    flex: 1,
+    color: Colors.text,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13,
+  },
+  passwordToggleBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  rememberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: 'rgba(255, 255, 255, 0.02)',
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    marginTop: 6,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.05)',
+  },
+  rememberTitle: {
+    color: Colors.text,
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  rememberSubtitle: {
+    color: Colors.textMuted,
+    fontSize: 9.5,
+    marginTop: 2,
+  },
+  credsActionRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 8,
+  },
+  saveCredsBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(245, 158, 11, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.35)',
+    paddingVertical: 9,
+    borderRadius: 8,
+    gap: 6,
+  },
+  saveCredsBtnText: {
+    color: Colors.primary,
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  clearCredsBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(239, 68, 68, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.3)',
+    paddingVertical: 9,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    gap: 5,
+  },
+  clearCredsBtnText: {
+    color: '#ef4444',
+    fontSize: 11,
+    fontWeight: '700',
   },
   connectBtn: {
     flexDirection: 'row',

@@ -16,6 +16,64 @@ export function notifySessionExpired(reason: string) {
   }
 }
 
+export function formatFairplayLoginError(err: any): string {
+  if (!err) return 'Login failed. Please check your credentials and try again.';
+
+  if (err.code === 'ECONNABORTED' || String(err.message || '').includes('timeout')) {
+    return 'Connection timed out. Unable to reach Fairplay login servers. Please check your internet connection.';
+  }
+
+  if (String(err.message || '').includes('Network Error')) {
+    return 'Network connection error. Unable to reach Fairplay. Please check your internet connection.';
+  }
+
+  const d = err.response?.data;
+  let raw = '';
+  if (typeof d === 'string') {
+    raw = d;
+  } else if (d && typeof d === 'object') {
+    if (d.error) {
+      if (typeof d.error === 'string') raw = d.error;
+      else if (d.error.details?.error) raw = String(d.error.details.error);
+      else if (d.error.details?.message) raw = String(d.error.details.message);
+      else if (d.error.message) raw = String(d.error.message);
+      else {
+        try { raw = JSON.stringify(d.error); } catch {}
+      }
+    } else if (d.message) {
+      raw = typeof d.message === 'string' ? d.message : JSON.stringify(d.message);
+    } else if (d.status?.statusDesc) {
+      raw = d.status.statusDesc;
+    } else if (d.status?.statusCode) {
+      raw = `Error code: ${d.status.statusCode}`;
+    }
+  }
+
+  if (!raw && err.message) {
+    raw = err.message;
+  }
+
+  if (!raw) {
+    if (err.response?.status === 401) {
+      return 'Invalid credentials. Invalid Mobile number or Password.';
+    }
+    return 'Authentication failed. Please verify your Fairplay credentials.';
+  }
+
+  // Format known Fairplay error codes cleanly
+  if (raw.includes('AUTH020')) {
+    return 'Invalid Mobile number or Password. Kindly verify your login details (AUTH020).';
+  }
+  if (raw.includes('AUTH014')) {
+    return 'Account not found. Please verify your mobile number or sign up on fairplay1.ws (AUTH014).';
+  }
+  if (raw.includes('AUTH013')) {
+    return 'Account is suspended or locked. Please contact Fairplay support (AUTH013).';
+  }
+
+  return raw;
+}
+
 export function formatFairplayUsername(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return trimmed;
@@ -352,14 +410,8 @@ export const fairplayApi = {
           };
         }
 
-        let errorMsg =
-          resData?.error?.details?.error ||
-          resData?.error?.message ||
-          resData?.error ||
-          resData?.message ||
-          'Login failed';
-        if (typeof errorMsg === 'object') errorMsg = JSON.stringify(errorMsg);
-        lastError = String(errorMsg);
+        const errorMsg = formatFairplayLoginError({ response });
+        lastError = errorMsg;
 
         // If error is AUTH014 (user not found with prefix), try next attempt
         if (String(errorMsg).includes('AUTH014') && attempts.indexOf(userCandidate) < attempts.length - 1) {
@@ -368,30 +420,20 @@ export const fairplayApi = {
 
         return {
           success: false,
-          error: String(errorMsg),
+          error: errorMsg,
         };
       } catch (err: any) {
-        let msg = 'Authentication rejected by Fairplay';
-        if (err.response?.data) {
-          const d = err.response.data;
-          if (typeof d === 'string') msg = d;
-          else if (d.error?.details?.error) msg = d.error.details.error;
-          else if (d.error) msg = typeof d.error === 'string' ? d.error : JSON.stringify(d.error);
-          else if (d.message) msg = d.message;
-          else if (d.status?.statusDesc) msg = d.status.statusDesc;
-        } else if (err.message) {
-          msg = err.message;
-        }
-        lastError = msg;
+        const errorMsg = formatFairplayLoginError(err);
+        lastError = errorMsg;
 
-        // If error is AUTH014, try the other candidate
-        if (msg.includes('AUTH014') && attempts.indexOf(userCandidate) < attempts.length - 1) {
+        // If error is AUTH014 (user not found with prefix), try next attempt
+        if (String(errorMsg).includes('AUTH014') && attempts.indexOf(userCandidate) < attempts.length - 1) {
           continue;
         }
 
         return {
           success: false,
-          error: msg,
+          error: errorMsg,
         };
       }
     }
