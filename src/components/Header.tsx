@@ -36,7 +36,7 @@ export const Header: React.FC<HeaderProps> = ({
     : (wallet.isSimulationMode ? 'DEMO SIMULATOR' : 'NOT LOGGED IN');
 
   const formattedBal = wallet.isLoggedIn || wallet.isSimulationMode
-    ? wallet.balance.toLocaleString('en-IN', {
+    ? (wallet.balance || 0).toLocaleString('en-IN', {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
       })

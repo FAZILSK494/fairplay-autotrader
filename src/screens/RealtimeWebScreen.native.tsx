@@ -219,6 +219,64 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
             };
           } catch(e) {}
 
+          // Hook window.fetch to capture /account/.../balance responses dynamically
+          try {
+            if (window.fetch) {
+              var origFetch = window.fetch;
+              window.fetch = function() {
+                var args = arguments;
+                var url = args[0];
+                var urlStr = typeof url === 'string' ? url : ((url && url.url) || '');
+                var promise = origFetch.apply(this, args);
+                if (urlStr && (urlStr.indexOf('/balance') !== -1 || urlStr.indexOf('/account/') !== -1 || urlStr.indexOf('/wallet/') !== -1)) {
+                  promise.then(function(res) {
+                    try {
+                      var clone = res.clone();
+                      clone.json().then(function(data) {
+                        try {
+                          var payload = data.result || data.data || data;
+                          if (payload && typeof payload === 'object') {
+                            var capturedBal = undefined;
+                            if (payload.useBWallet && payload.bWallet && payload.bWallet.availBalance != null) {
+                              capturedBal = Number(payload.bWallet.availBalance);
+                            } else if (payload.useSWallet && payload.sWallet && payload.sWallet.availBalance != null) {
+                              capturedBal = Number(payload.sWallet.availBalance);
+                            } else if (payload.availBalance != null) {
+                              capturedBal = Number(payload.availBalance);
+                            } else if (payload.balance != null) {
+                              capturedBal = Number(payload.balance);
+                            } else if (payload.bWallet && payload.bWallet.availBalance != null) {
+                              capturedBal = Number(payload.bWallet.availBalance);
+                            } else if (payload.mainBalance != null) {
+                              capturedBal = Number(payload.mainBalance);
+                            }
+
+                            if (capturedBal !== undefined && !isNaN(capturedBal)) {
+                              var t = (window.sessionStorage && (sessionStorage.getItem('ROYAL_TOKEN') || sessionStorage.getItem('jwt_token'))) ||
+                                      (window.localStorage && (localStorage.getItem('ROYAL_TOKEN') || localStorage.getItem('jwt_token')));
+                              if (t) {
+                                if (t.startsWith('"') && t.endsWith('"')) {
+                                  try { t = JSON.parse(t); } catch(_) {}
+                                }
+                                if (t.startsWith('Bearer ')) t = t.slice(7).trim();
+                              }
+                              var a = (window.sessionStorage && sessionStorage.getItem('aid')) ||
+                                      (window.localStorage && localStorage.getItem('aid')) || '';
+                              var u = (window.sessionStorage && sessionStorage.getItem('username')) ||
+                                      (window.localStorage && localStorage.getItem('username')) || '';
+                              sendSyncToNative(t, a, u, capturedBal);
+                            }
+                          }
+                        } catch(_) {}
+                      }).catch(function() {});
+                    } catch(_) {}
+                  }).catch(function() {});
+                }
+                return promise;
+              };
+            }
+          } catch(e) {}
+
           // Hook XHR to capture login requests
           try {
             var origOpen = XMLHttpRequest.prototype.open;
@@ -229,7 +287,7 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
             };
             XMLHttpRequest.prototype.send = function() {
               this.addEventListener('load', function() {
-                if (this._url && (this._url.indexOf('login') !== -1 || this._url.indexOf('auth') !== -1)) {
+                if (this._url && (this._url.indexOf('login') !== -1 || this._url.indexOf('auth') !== -1 || this._url.indexOf('balance') !== -1)) {
                   setTimeout(scanForAuth, 250);
                 }
               });

@@ -41,6 +41,130 @@ export function formatFairplayUsername(raw: string): string {
   return trimmed;
 }
 
+export function safeBase64Decode(str: string): string {
+  try {
+    if (typeof atob === 'function') {
+      return decodeURIComponent(
+        atob(str)
+          .split('')
+          .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
+          .join('')
+      );
+    }
+  } catch {
+    try {
+      if (typeof atob === 'function') return atob(str);
+    } catch {}
+  }
+
+  // Pure JavaScript Base64 decoding fallback for environments without atob
+  try {
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
+    let output = '';
+    const cleanStr = String(str).replace(/=+$/, '');
+    for (
+      let bc = 0, bs = 0, buffer, idx = 0;
+      (buffer = cleanStr.charAt(idx++));
+      ~buffer && ((bs = bc % 4 ? bs * 64 + buffer : buffer), bc++ % 4)
+        ? (output += String.fromCharCode(255 & (bs >> ((-2 * bc) & 6))))
+        : 0
+    ) {
+      buffer = chars.indexOf(buffer);
+    }
+    try {
+      return decodeURIComponent(
+        output
+          .split('')
+          .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
+          .join('')
+      );
+    } catch {
+      return output;
+    }
+  } catch {
+    return str;
+  }
+}
+
+export function decodeJwtPayload(token: string): any {
+  try {
+    if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+    const parts = token.split('.');
+    if (parts.length < 2) return null;
+    let b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    while (b64.length % 4) {
+      b64 += '=';
+    }
+    const decodedStr = safeBase64Decode(b64);
+    if (!decodedStr) return null;
+    return JSON.parse(decodedStr);
+  } catch {
+    return null;
+  }
+}
+
+export function parseFairplayBalance(data: any): { bal: number; exp: number; found: boolean } {
+  if (!data || typeof data !== 'object') return { bal: 0, exp: 0, found: false };
+
+  // If response wraps in result, unwrap it
+  const payload = data.result || data.data || data;
+  if (!payload || typeof payload !== 'object') return { bal: 0, exp: 0, found: false };
+
+  let bal: number | undefined = undefined;
+  let exp = 0;
+
+  // 1. Fairplay bWallet / sWallet structures (primary on Max247/Fairplay)
+  if (payload.useBWallet && payload.bWallet) {
+    if (payload.bWallet.availBalance != null) bal = Number(payload.bWallet.availBalance);
+    else if (payload.bWallet.balance != null) bal = Number(payload.bWallet.balance);
+    if (payload.bWallet.deductedExposure != null) exp = Math.abs(Number(payload.bWallet.deductedExposure));
+  } else if (payload.useSWallet && payload.sWallet) {
+    if (payload.sWallet.availBalance != null) bal = Number(payload.sWallet.availBalance);
+    else if (payload.sWallet.balance != null) bal = Number(payload.sWallet.balance);
+    if (payload.sWallet.deductedExposure != null) exp = Math.abs(Number(payload.sWallet.deductedExposure));
+  }
+
+  // 2. Direct wallet properties
+  if (bal === undefined) {
+    if (payload.availBalance != null) {
+      bal = Number(payload.availBalance);
+    } else if (payload.balanceWithoutBonus != null) {
+      bal = Number(payload.balanceWithoutBonus);
+    } else if (payload.balance != null) {
+      bal = Number(payload.balance);
+    } else if (payload.mainBalance != null) {
+      bal = Number(payload.mainBalance);
+    } else if (payload.amount != null) {
+      bal = Number(payload.amount);
+    } else if (payload.cashableAmount != null) {
+      bal = Number(payload.cashableAmount);
+    } else if (payload.bWallet?.availBalance != null) {
+      bal = Number(payload.bWallet.availBalance);
+    } else if (payload.bWallet?.balance != null) {
+      bal = Number(payload.bWallet.balance);
+    } else if (payload.sWallet?.availBalance != null) {
+      bal = Number(payload.sWallet.availBalance);
+    } else if (payload.sWallet?.balance != null) {
+      bal = Number(payload.sWallet.balance);
+    }
+  }
+
+  // Exposure
+  if (exp === 0) {
+    if (payload.exposure != null) exp = Math.abs(Number(payload.exposure));
+    else if (payload.totalExposure != null) exp = Math.abs(Number(payload.totalExposure));
+    else if (payload.deductedExposure != null) exp = Math.abs(Number(payload.deductedExposure));
+    else if (payload.bWallet?.deductedExposure != null) exp = Math.abs(Number(payload.bWallet.deductedExposure));
+    else if (payload.sWallet?.deductedExposure != null) exp = Math.abs(Number(payload.sWallet.deductedExposure));
+  }
+
+  return {
+    bal: bal !== undefined && !isNaN(bal) ? bal : 0,
+    exp: !isNaN(exp) ? exp : 0,
+    found: bal !== undefined && !isNaN(bal),
+  };
+}
+
 function generateVisitorId(): string {
   let s = '';
   const hex = '0123456789abcdef';
@@ -187,46 +311,35 @@ export const fairplayApi = {
 
         if ((resData?.success || token) && token) {
           let memberCode =
+            resData?.result?.memberCode ||
             resData?.data?.memberCode ||
             resData?.result?.userProfile?.memberCode ||
             resData?.memberCode;
-          let balance = Number(
-            resData?.data?.balance ?? resData?.result?.userProfile?.balance ?? 0
-          );
-          let cleanUsername = rawUsername.trim();
 
-          if (token && typeof token === 'string' && token.includes('.')) {
-            try {
-              const parts = token.split('.');
-              if (parts[1]) {
-                const normalized = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-                const padded = normalized.padEnd(
-                  normalized.length + ((4 - (normalized.length % 4)) % 4),
-                  '='
-                );
-                const jsonStr = decodeURIComponent(
-                  atob(padded)
-                    .split('')
-                    .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
-                    .join('')
-                );
-                const decoded = JSON.parse(jsonStr);
-                if (decoded) {
-                  if (!memberCode) {
-                    memberCode = decoded.memberCode || decoded.loginName || decoded.sub;
-                  }
-                  if (decoded.balance !== undefined && !balance) {
-                    balance = Number(decoded.balance);
-                  }
-                  if (decoded.loginName && typeof decoded.loginName === 'string') {
-                    let ln = decoded.loginName;
-                    if (ln.startsWith('b') && ln.includes('.')) ln = ln.slice(4);
-                    if (ln.startsWith('91_')) ln = ln.slice(3);
-                    if (ln) cleanUsername = ln;
-                  }
-                }
-              }
-            } catch {}
+          let cleanUsername = rawUsername.trim();
+          let balance = 0;
+
+          // Parse balance from login response body if present
+          const parsedLogin = parseFairplayBalance(resData);
+          if (parsedLogin.found) {
+            balance = parsedLogin.bal;
+          }
+
+          // Decode JWT payload safely
+          const decoded = decodeJwtPayload(token);
+          if (decoded) {
+            if (!memberCode) {
+              memberCode = decoded.memberCode || decoded.loginName || decoded.sub;
+            }
+            if (decoded.balance != null && !balance) {
+              balance = Number(decoded.balance);
+            }
+            if (decoded.loginName && typeof decoded.loginName === 'string') {
+              let ln = decoded.loginName;
+              if (ln.startsWith('b') && ln.includes('.')) ln = ln.slice(ln.indexOf('.') + 1);
+              if (ln.startsWith('91_')) ln = ln.slice(3);
+              if (ln) cleanUsername = ln;
+            }
           }
 
           return {
@@ -348,40 +461,40 @@ export const fairplayApi = {
 
       // Extract real member code from JWT if available
       let realMemberCode = (aid || '').trim();
-      if (cleanToken.includes('.')) {
-        try {
-          const parts = cleanToken.split('.');
-          if (parts[1]) {
-            const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-            const decoded = JSON.parse(safeBase64Decode(b64));
-            if (decoded) {
-              if (decoded.memberCode) realMemberCode = String(decoded.memberCode);
-              else if (decoded.loginName && (!realMemberCode || !realMemberCode.startsWith('b89.'))) {
-                realMemberCode = String(decoded.loginName);
-              }
-              if (decoded.balance !== undefined && !bal) {
-                bal = Number(decoded.balance);
-                balanceFetched = true;
-              }
-            }
-          }
-        } catch {}
+      const decoded = decodeJwtPayload(cleanToken);
+      if (decoded) {
+        if (decoded.memberCode) realMemberCode = String(decoded.memberCode);
+        else if (decoded.loginName && (!realMemberCode || !realMemberCode.startsWith('b89.'))) {
+          realMemberCode = String(decoded.loginName);
+        }
+        if (decoded.balance != null && !bal) {
+          bal = Number(decoded.balance);
+          balanceFetched = true;
+        }
       }
 
       // Build member code candidates:
       // Max247 member codes are prefixed with "b89." and Indian mobile is "b89.91_xxxxxxxxxx"
       const candidates: string[] = [];
-      if (realMemberCode) candidates.push(realMemberCode);
-      const digits = realMemberCode.replace(/\D/g, '');
+      const digits = (realMemberCode || aid || '').replace(/\D/g, '');
       if (digits.length === 10) {
         candidates.push(`b89.91_${digits}`);
-        candidates.push(`b89.${digits}`);
         candidates.push(`91_${digits}`);
-      } else if (digits.length === 12 && digits.startsWith('91')) {
         candidates.push(`b89.${digits}`);
+        candidates.push(digits);
+      } else if (digits.length === 12 && digits.startsWith('91')) {
         candidates.push(`b89.91_${digits.slice(2)}`);
+        candidates.push(`91_${digits.slice(2)}`);
+        candidates.push(`b89.${digits}`);
+        candidates.push(digits.slice(2));
       }
-      if (aid && !candidates.includes(aid)) candidates.push(aid);
+
+      if (realMemberCode && !candidates.includes(realMemberCode)) {
+        candidates.push(realMemberCode);
+      }
+      if (aid && !candidates.includes(aid)) {
+        candidates.push(aid);
+      }
 
       // Attempt balance endpoint with candidate member codes
       for (const mCode of candidates) {
@@ -389,10 +502,10 @@ export const fairplayApi = {
         try {
           const balUrl = `${FAIRPLAY_API_BASE}/account/${encodeURIComponent(mCode)}/balance`;
           const balRes = await axios.get(balUrl, { headers, timeout: 8000 });
-          const data = balRes.data?.result || balRes.data?.data || balRes.data;
-          if (data && (data.balance !== undefined || data.mainBalance !== undefined || data.amount !== undefined)) {
-            bal = Number(data.balance ?? data.mainBalance ?? data.amount ?? 0);
-            if (data.exposure !== undefined) exp = Number(data.exposure);
+          const parsed = parseFairplayBalance(balRes.data);
+          if (parsed.found) {
+            bal = parsed.bal;
+            if (parsed.exp > 0) exp = parsed.exp;
             balanceFetched = true;
             break;
           }
@@ -978,33 +1091,6 @@ export const fairplayApi = {
     return null;
   },
 };
-
-export function safeBase64Decode(str: string): string {
-  try {
-    if (typeof atob === 'function') {
-      return atob(str);
-    }
-  } catch {
-    // Fallback
-  }
-  try {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
-    let output = '';
-    const cleanStr = String(str).replace(/=+$/, '');
-    for (
-      let bc = 0, bs = 0, buffer, idx = 0;
-      (buffer = cleanStr.charAt(idx++));
-      ~buffer && ((bs = bc % 4 ? bs * 64 + buffer : buffer), bc++ % 4)
-        ? (output += String.fromCharCode(255 & (bs >> ((-2 * bc) & 6))))
-        : 0
-    ) {
-      buffer = chars.indexOf(buffer);
-    }
-    return output;
-  } catch {
-    return str;
-  }
-}
 
 export function getSimulatedEvents(): EventData[] {
   return [

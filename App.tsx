@@ -96,7 +96,7 @@ function MainApp() {
       try {
         if (Platform.OS === 'web' && typeof window !== 'undefined' && 'Notification' in window) {
           if (Notification.permission === 'granted') {
-            new Notification('⚠️ MacBook365 Session Terminated', {
+            new Notification('⚠️ Fairplay Session Terminated', {
               body: 'You were logged out because your account was opened in another browser. Auto-trading paused.',
             });
           } else if (Notification.permission === 'default') {

@@ -52,6 +52,7 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
             jwtToken: data.token,
             aid: data.aid,
             username: data.username,
+            balance: data.balance,
           });
           setSyncStatus('Synced!');
           setTimeout(() => setSyncStatus(null), 3000);

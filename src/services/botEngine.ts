@@ -191,7 +191,7 @@ class BotEngine {
     // Fetch live balance with the newly synchronized token
     try {
       const balRes = await macbookApi.getBalance(this.wallet.aid, token);
-      if (balRes.success && balRes.balance !== undefined) {
+      if (balRes.success && (balRes.balance > 0 || !this.wallet.balance)) {
         this.wallet = {
           ...this.wallet,
           balance: balRes.balance,
@@ -272,7 +272,7 @@ class BotEngine {
 
     try {
       const res = await macbookApi.getBalance(this.wallet.aid, this.wallet.jwtToken);
-      if (res.success && res.balance !== undefined) {
+      if (res.success && (res.balance > 0 || !this.wallet.balance)) {
         this.wallet = {
           ...this.wallet,
           balance: res.balance,

@@ -3,7 +3,7 @@ import { View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity, Switch
 import { Ionicons } from '@expo/vector-icons';
 import { Colors } from '../theme/colors';
 import { botEngine } from '../services/botEngine';
-import { fairplayApi, safeBase64Decode } from '../services/fairplayApi';
+import { fairplayApi, safeBase64Decode, decodeJwtPayload } from '../services/fairplayApi';
 import { telegramService } from '../services/telegramService';
 import { soundService } from '../services/soundService';
 import { storageService, defaultProRiskGuardsConfig } from '../services/storage';
@@ -209,9 +209,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
 
       // Fetch real balance from Fairplay wallet
       const balanceRes = await fairplayApi.getBalance(aid, token);
-      const realBal = balanceRes.success && balanceRes.balance !== undefined ? balanceRes.balance : (res.balance || 0);
-      const realExp = balanceRes.success ? (balanceRes.exposure || 0) : 0;
-      const realAvail = balanceRes.success && balanceRes.availableBalance !== undefined ? balanceRes.availableBalance : Math.max(0, realBal - realExp);
+      const realBal = balanceRes.success
+        ? balanceRes.balance
+        : (res.balance || botEngine.getWallet().balance || 0);
+      const realExp = balanceRes.success
+        ? (balanceRes.exposure || 0)
+        : (botEngine.getWallet().exposure || 0);
+      const realAvail = balanceRes.success
+        ? balanceRes.availableBalance
+        : Math.max(0, realBal - realExp);
 
       botEngine.updateWallet({
         username: cleanUser,
@@ -251,26 +257,22 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
     let aid = wallet.aid || '';
     let extractedUser = wallet.username || '';
     let extractedBal = 0;
-    try {
-      const parts = token.split('.');
-      if (parts.length >= 2) {
-        const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-        const decoded = JSON.parse(safeBase64Decode(b64));
-        if (decoded.memberCode) aid = decoded.memberCode;
-        else if (decoded.loginName) aid = decoded.loginName;
-        if (decoded.loginName && !extractedUser) {
-          let ln = decoded.loginName;
-          if (ln.startsWith('b') && ln.includes('.')) ln = ln.slice(4);
-          if (ln.startsWith('91_')) ln = ln.slice(3);
-          extractedUser = ln;
-        }
-        if (decoded.balance !== undefined) extractedBal = Number(decoded.balance);
+    const decoded = decodeJwtPayload(token);
+    if (decoded) {
+      if (decoded.memberCode) aid = decoded.memberCode;
+      else if (decoded.loginName) aid = decoded.loginName;
+      if (decoded.loginName && !extractedUser) {
+        let ln = decoded.loginName;
+        if (ln.startsWith('b') && ln.includes('.')) ln = ln.slice(ln.indexOf('.') + 1);
+        if (ln.startsWith('91_')) ln = ln.slice(3);
+        extractedUser = ln;
       }
-    } catch {}
+      if (decoded.balance != null) extractedBal = Number(decoded.balance);
+    }
 
     const balanceRes = await fairplayApi.getBalance(aid, token);
-    const finalBal = balanceRes.success ? balanceRes.balance : extractedBal;
-    const finalAvail = balanceRes.success ? balanceRes.availableBalance : extractedBal;
+    const finalBal = balanceRes.success ? balanceRes.balance : (extractedBal || botEngine.getWallet().balance || 0);
+    const finalAvail = balanceRes.success ? balanceRes.availableBalance : (extractedBal || botEngine.getWallet().availableBalance || 0);
 
     botEngine.updateWallet({
       jwtToken: token,
