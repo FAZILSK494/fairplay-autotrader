@@ -54,8 +54,14 @@ function generateVisitorId(): string {
 axios.interceptors.response.use(
   (response) => {
     const url = response.config?.url || '';
-    // Never trigger session invalidation for login calls
-    if (url.includes('/auth/login') || url.includes('/auth/b2b/login')) {
+    // Never trigger session invalidation for login calls or public/market polling calls!
+    if (
+      url.includes('/auth/login') ||
+      url.includes('/auth/b2b/login') ||
+      url.includes('inPlayAndPopularEvents') ||
+      url.includes('/public/') ||
+      url.includes('sma-event')
+    ) {
       return response;
     }
 
@@ -65,9 +71,7 @@ axios.interceptors.response.use(
         response.status === 401 ||
         response.data.code === 401 ||
         response.data.status === 401 ||
-        msg.includes('unauthorized') ||
         msg.includes('token expired') ||
-        msg.includes('invalid authorization') ||
         msg.includes('session expired') ||
         msg.includes('logged in another') ||
         msg.includes('concurrent login')
@@ -79,8 +83,14 @@ axios.interceptors.response.use(
   },
   (error) => {
     const url = error.config?.url || '';
-    // Critical: NEVER notify session expired for login attempts!
-    if (url.includes('/auth/login') || url.includes('/auth/b2b/login')) {
+    // Critical: NEVER notify session expired for login attempts or market polls!
+    if (
+      url.includes('/auth/login') ||
+      url.includes('/auth/b2b/login') ||
+      url.includes('inPlayAndPopularEvents') ||
+      url.includes('/public/') ||
+      url.includes('sma-event')
+    ) {
       return Promise.reject(error);
     }
 
@@ -88,10 +98,7 @@ axios.interceptors.response.use(
     const msg = String(error.response?.data?.message || error.response?.data?.error || error.message || '').toLowerCase();
     if (
       status === 401 ||
-      status === 403 ||
-      msg.includes('unauthorized') ||
       msg.includes('token expired') ||
-      msg.includes('invalid authorization') ||
       msg.includes('session expired') ||
       msg.includes('logged in another') ||
       msg.includes('concurrent login')
@@ -111,7 +118,14 @@ function getStandardHeaders(token?: string) {
     'x-client': 'mobile',
   };
   if (token) {
-    headers['Authorization'] = token;
+    let cleanToken = token.trim();
+    if (cleanToken.startsWith('"') && cleanToken.endsWith('"')) {
+      try { cleanToken = JSON.parse(cleanToken); } catch {}
+    }
+    if (cleanToken.startsWith('Bearer ')) {
+      cleanToken = cleanToken.slice(7).trim();
+    }
+    headers['Authorization'] = cleanToken;
   }
   return headers;
 }
@@ -310,7 +324,7 @@ export const fairplayApi = {
     error?: string;
   }> {
     try {
-      if (token.startsWith('FAIRPLAY_DEMO_')) {
+      if (token && token.startsWith('FAIRPLAY_DEMO_')) {
         return {
           success: true,
           balance: 100000,
@@ -319,53 +333,102 @@ export const fairplayApi = {
         };
       }
 
-      const headers = getStandardHeaders(token);
-      let bal = 0;
-      let exp = 0;
-
-      // 1. Fetch balance via /account/{memberCode}/balance
-      try {
-        const balUrl = aid
-          ? `${FAIRPLAY_API_BASE}/account/${encodeURIComponent(aid)}/balance`
-          : `${FAIRPLAY_API_BASE}/account/balance`;
-        const balRes = await axios.get(balUrl, { headers, timeout: 8000 });
-        const data = balRes.data?.result || balRes.data?.data || balRes.data;
-        bal = Number(data?.balance ?? data?.mainBalance ?? data?.amount ?? 0);
-        if (data?.exposure !== undefined) exp = Number(data.exposure);
-      } catch {
-        // Fallback: try generic /account/balance
-        try {
-          const balRes2 = await axios.get(`${FAIRPLAY_API_BASE}/account/balance`, { headers, timeout: 8000 });
-          const data2 = balRes2.data?.result || balRes2.data?.data || balRes2.data;
-          bal = Number(data2?.balance ?? data2?.mainBalance ?? 0);
-          if (data2?.exposure !== undefined) exp = Number(data2.exposure);
-        } catch {}
+      let cleanToken = (token || '').trim();
+      if (cleanToken.startsWith('"') && cleanToken.endsWith('"')) {
+        try { cleanToken = JSON.parse(cleanToken); } catch {}
+      }
+      if (cleanToken.startsWith('Bearer ')) {
+        cleanToken = cleanToken.slice(7).trim();
       }
 
-      // 2. Fetch exposure via /exposure/pnl/{memberCode}/event if not provided in balance call
-      if (aid && exp === 0) {
+      const headers = getStandardHeaders(cleanToken);
+      let bal = 0;
+      let exp = 0;
+      let balanceFetched = false;
+
+      // Extract real member code from JWT if available
+      let realMemberCode = (aid || '').trim();
+      if (cleanToken.includes('.')) {
         try {
-          const expRes = await axios.get(
-            `${FAIRPLAY_API_BASE}/exposure/pnl/${encodeURIComponent(aid)}/event`,
-            { headers, timeout: 8000 }
-          );
-          const expData = expRes.data?.result || expRes.data?.data || expRes.data;
-          if (Array.isArray(expData)) {
-            exp = expData.reduce(
-              (sum: number, item: any) => sum + Math.abs(Number(item.exposure || item.liability || 0)),
-              0
-            );
-          } else if (typeof expData === 'number') {
-            exp = Math.abs(expData);
-          } else if (expData?.totalExposure !== undefined) {
-            exp = Math.abs(Number(expData.totalExposure));
+          const parts = cleanToken.split('.');
+          if (parts[1]) {
+            const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+            const decoded = JSON.parse(safeBase64Decode(b64));
+            if (decoded) {
+              if (decoded.memberCode) realMemberCode = String(decoded.memberCode);
+              else if (decoded.loginName && (!realMemberCode || !realMemberCode.startsWith('b89.'))) {
+                realMemberCode = String(decoded.loginName);
+              }
+              if (decoded.balance !== undefined && !bal) {
+                bal = Number(decoded.balance);
+                balanceFetched = true;
+              }
+            }
           }
         } catch {}
       }
 
+      // Build member code candidates:
+      // Max247 member codes are prefixed with "b89." and Indian mobile is "b89.91_xxxxxxxxxx"
+      const candidates: string[] = [];
+      if (realMemberCode) candidates.push(realMemberCode);
+      const digits = realMemberCode.replace(/\D/g, '');
+      if (digits.length === 10) {
+        candidates.push(`b89.91_${digits}`);
+        candidates.push(`b89.${digits}`);
+        candidates.push(`91_${digits}`);
+      } else if (digits.length === 12 && digits.startsWith('91')) {
+        candidates.push(`b89.${digits}`);
+        candidates.push(`b89.91_${digits.slice(2)}`);
+      }
+      if (aid && !candidates.includes(aid)) candidates.push(aid);
+
+      // Attempt balance endpoint with candidate member codes
+      for (const mCode of candidates) {
+        if (!mCode) continue;
+        try {
+          const balUrl = `${FAIRPLAY_API_BASE}/account/${encodeURIComponent(mCode)}/balance`;
+          const balRes = await axios.get(balUrl, { headers, timeout: 8000 });
+          const data = balRes.data?.result || balRes.data?.data || balRes.data;
+          if (data && (data.balance !== undefined || data.mainBalance !== undefined || data.amount !== undefined)) {
+            bal = Number(data.balance ?? data.mainBalance ?? data.amount ?? 0);
+            if (data.exposure !== undefined) exp = Number(data.exposure);
+            balanceFetched = true;
+            break;
+          }
+        } catch {}
+      }
+
+      // Exposure check
+      if (exp === 0) {
+        for (const mCode of candidates) {
+          if (!mCode) continue;
+          try {
+            const expRes = await axios.get(
+              `${FAIRPLAY_API_BASE}/exposure/pnl/${encodeURIComponent(mCode)}/event`,
+              { headers, timeout: 8000 }
+            );
+            const expData = expRes.data?.result || expRes.data?.data || expRes.data;
+            if (Array.isArray(expData)) {
+              exp = expData.reduce(
+                (sum: number, item: any) => sum + Math.abs(Number(item.exposure || item.liability || 0)),
+                0
+              );
+              break;
+            } else if (typeof expData === 'number') {
+              exp = Math.abs(expData);
+              break;
+            } else if (expData?.totalExposure !== undefined) {
+              exp = Math.abs(Number(expData.totalExposure));
+              break;
+            }
+          } catch {}
+        }
+      }
+
       const avail = Math.max(0, bal - exp);
       return {
-        success: true,
+        success: balanceFetched,
         balance: bal,
         exposure: exp,
         availableBalance: avail,
@@ -384,14 +447,34 @@ export const fairplayApi = {
   // 4. Get Live In-Play & Popular Events
   async getLiveEvents(sportId?: string, token?: string): Promise<EventData[]> {
     try {
-      const endpoint = token && !token.startsWith('FAIRPLAY_DEMO_')
-        ? `${FAIRPLAY_API_BASE}/exchange/odds/inPlayAndPopularEvents`
-        : `${FAIRPLAY_API_BASE}/public/exchange/odds/inPlayAndPopularEvents`;
+      let cleanToken = (token || '').trim();
+      if (cleanToken.startsWith('"') && cleanToken.endsWith('"')) {
+        try { cleanToken = JSON.parse(cleanToken); } catch {}
+      }
+      if (cleanToken.startsWith('Bearer ')) {
+        cleanToken = cleanToken.slice(7).trim();
+      }
 
-      const response = await axios.get(endpoint, {
-        headers: getStandardHeaders(token),
-        timeout: 10000,
-      });
+      let response: any;
+      if (cleanToken && !cleanToken.startsWith('FAIRPLAY_DEMO_')) {
+        try {
+          response = await axios.get(`${FAIRPLAY_API_BASE}/exchange/odds/inPlayAndPopularEvents`, {
+            headers: getStandardHeaders(cleanToken),
+            timeout: 8000,
+          });
+        } catch {
+          // If authorized endpoint fails or token expired, fall back to public
+          response = await axios.get(`${FAIRPLAY_API_BASE}/public/exchange/odds/inPlayAndPopularEvents`, {
+            headers: getStandardHeaders(),
+            timeout: 8000,
+          });
+        }
+      } else {
+        response = await axios.get(`${FAIRPLAY_API_BASE}/public/exchange/odds/inPlayAndPopularEvents`, {
+          headers: getStandardHeaders(),
+          timeout: 8000,
+        });
+      }
 
       const inPlay = response.data?.result?.inPlayEvents || [];
       const popular = response.data?.result?.popularEvents || [];
@@ -406,12 +489,51 @@ export const fairplayApi = {
         seenIds.add(String(ev.id));
 
         const eTypeId = String(item.eventTypeId || '4');
-        if (sportId && eTypeId !== sportId) continue;
+
+        // Filter out non-sports (Live casino, RNG Mega Ball, lobbies, etc.)
+        if (['77777', '1444008', '1444007', '1444006', '1444005', '1444012'].includes(eTypeId)) {
+          continue;
+        }
+
+        // Apply sport filter (e.g. '4' for Cricket, '1' for Soccer, '2' for Tennis)
+        if (sportId && sportId !== 'ALL' && eTypeId !== sportId) {
+          continue;
+        }
 
         const mkt = item.market || {};
         const runnersList: Runner[] = [];
 
-        if (Array.isArray(mkt.runners)) {
+        // 1. Check consolidatedRunner (Standard Fairplay format)
+        if (mkt.consolidatedRunner) {
+          const runnerMap = new Map<string, Runner>();
+          if (Array.isArray(mkt.consolidatedRunner.back)) {
+            mkt.consolidatedRunner.back.forEach((b: any, idx: number) => {
+              if (!b || !b.runner) return;
+              const rId = String(b.runner.id || idx);
+              const rName = b.runner.name || ('Runner ' + (idx + 1));
+              if (!runnerMap.has(rId)) {
+                runnerMap.set(rId, { runnerId: rId, runnerName: rName, back: [], lay: [], status: 'ACTIVE' });
+              }
+              if (b.price && b.price > 0) {
+                runnerMap.get(rId)!.back.push({ price: Number(b.price), size: Number(b.size || 0) });
+              }
+            });
+          }
+          if (Array.isArray(mkt.consolidatedRunner.lay)) {
+            mkt.consolidatedRunner.lay.forEach((l: any, idx: number) => {
+              if (!l || !l.runner) return;
+              const rId = String(l.runner.id || idx);
+              const rName = l.runner.name || ('Runner ' + (idx + 1));
+              if (!runnerMap.has(rId)) {
+                runnerMap.set(rId, { runnerId: rId, runnerName: rName, back: [], lay: [], status: 'ACTIVE' });
+              }
+              if (l.price && l.price > 0) {
+                runnerMap.get(rId)!.lay.push({ price: Number(l.price), size: Number(l.size || 0) });
+              }
+            });
+          }
+          runnersList.push(...runnerMap.values());
+        } else if (Array.isArray(mkt.runners)) {
           for (const r of mkt.runners) {
             const backs: RunnerOdds[] = Array.isArray(r.back)
               ? r.back.filter((b: any) => b && b.price > 0).map((b: any) => ({ price: Number(b.price), size: Number(b.size || 0) }))
@@ -495,7 +617,36 @@ export const fairplayApi = {
         const marketType: MarketType = isRuns ? 'FANCY' : isBm ? 'BM' : 'MO';
 
         const runners: Runner[] = [];
-        if (Array.isArray(m.runners)) {
+        if (m.consolidatedRunner) {
+          const runnerMap = new Map<string, Runner>();
+          if (Array.isArray(m.consolidatedRunner.back)) {
+            m.consolidatedRunner.back.forEach((b: any, idx: number) => {
+              if (!b || !b.runner) return;
+              const rId = String(b.runner.id || idx);
+              const rName = b.runner.name || ('Runner ' + (idx + 1));
+              if (!runnerMap.has(rId)) {
+                runnerMap.set(rId, { runnerId: rId, runnerName: rName, back: [], lay: [], status: 'ACTIVE' });
+              }
+              if (b.price && b.price > 0) {
+                runnerMap.get(rId)!.back.push({ price: Number(b.price), size: Number(b.size || 0) });
+              }
+            });
+          }
+          if (Array.isArray(m.consolidatedRunner.lay)) {
+            m.consolidatedRunner.lay.forEach((l: any, idx: number) => {
+              if (!l || !l.runner) return;
+              const rId = String(l.runner.id || idx);
+              const rName = l.runner.name || ('Runner ' + (idx + 1));
+              if (!runnerMap.has(rId)) {
+                runnerMap.set(rId, { runnerId: rId, runnerName: rName, back: [], lay: [], status: 'ACTIVE' });
+              }
+              if (l.price && l.price > 0) {
+                runnerMap.get(rId)!.lay.push({ price: Number(l.price), size: Number(l.size || 0) });
+              }
+            });
+          }
+          runners.push(...runnerMap.values());
+        } else if (Array.isArray(m.runners)) {
           for (const r of m.runners) {
             const backs: RunnerOdds[] = Array.isArray(r.back)
               ? r.back.filter((b: any) => b && b.price > 0).map((b: any) => ({ price: Number(b.price), size: Number(b.size || 0) }))

@@ -134,14 +134,15 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
           // 3. Auth Token Bridge
           var lastReported = existingToken || '';
 
-          function sendSyncToNative(token, aid, username) {
-            if (!token || token.length < 20 || token === lastReported) return;
+          function sendSyncToNative(token, aid, username, balance) {
+            if (!token || token.length < 20 || (token === lastReported && !balance)) return;
             lastReported = token;
             var payload = JSON.stringify({
               type: 'REALTIME_AUTH_SYNC',
               token: token,
               aid: aid || '',
-              username: username || ''
+              username: username || '',
+              balance: typeof balance === 'number' ? balance : undefined
             });
             try {
               if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
@@ -152,18 +153,33 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
 
           function scanForAuth() {
             try {
-              var t = (window.sessionStorage && (sessionStorage.getItem('ROYAL_TOKEN') || sessionStorage.getItem('jwt_token') || sessionStorage.getItem('token'))) ||
-                      (window.localStorage && (localStorage.getItem('ROYAL_TOKEN') || localStorage.getItem('jwt_token') || localStorage.getItem('token')));
+              var rawT = (window.sessionStorage && (sessionStorage.getItem('ROYAL_TOKEN') || sessionStorage.getItem('jwt_token') || sessionStorage.getItem('token'))) ||
+                         (window.localStorage && (localStorage.getItem('ROYAL_TOKEN') || localStorage.getItem('jwt_token') || localStorage.getItem('token')));
+              var t = rawT;
+              if (t && typeof t === 'string') {
+                if (t.startsWith('"') && t.endsWith('"')) {
+                  try { t = JSON.parse(t); } catch(_) {}
+                }
+                if (t.startsWith('Bearer ')) {
+                  t = t.slice(7).trim();
+                }
+              }
+
               var a = (window.sessionStorage && sessionStorage.getItem('aid')) ||
                       (window.localStorage && localStorage.getItem('aid')) || '';
               var u = (window.sessionStorage && sessionStorage.getItem('username')) ||
                       (window.localStorage && localStorage.getItem('username')) || '';
+              var bal = undefined;
 
               try {
                 var upd = localStorage.getItem('userProfileDetails');
                 if (upd) {
                   var p = JSON.parse(upd);
                   if (p) {
+                    if (p.memberCode) a = p.memberCode;
+                    if (p.balance !== undefined) bal = Number(p.balance);
+                    else if (p.mainBalance !== undefined) bal = Number(p.mainBalance);
+
                     var candidate = p.userName || p.loginName || p.mobile || p.memberCode;
                     if (candidate) {
                       candidate = String(candidate);
@@ -176,7 +192,7 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
               } catch(_) {}
 
               if (t && t.length > 20) {
-                sendSyncToNative(t, a, u);
+                sendSyncToNative(t, a, u, bal);
               }
             } catch(e) {}
           }
@@ -307,6 +323,7 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
           jwtToken: parsed.token,
           aid: parsed.aid,
           username: parsed.username,
+          balance: parsed.balance,
         });
         setSyncStatus('Synced!');
         setTimeout(() => setSyncStatus(null), 3000);

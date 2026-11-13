@@ -120,24 +120,43 @@ class BotEngine {
 
   // Live Realtime Mode -> Auto-Mode Instant Token Bridge
   // Keeps BOTH modes synchronized with the same valid session so neither logs out!
-  async syncRealtimeSession(data: { jwtToken: string; aid?: string; username?: string }) {
+  async syncRealtimeSession(data: { jwtToken: string; aid?: string; username?: string; balance?: number }) {
     if (!data.jwtToken) return;
 
+    let token = data.jwtToken.trim();
+    if (token.startsWith('"') && token.endsWith('"')) {
+      try { token = JSON.parse(token); } catch {}
+    }
+    if (token.startsWith('Bearer ')) {
+      token = token.slice(7).trim();
+    }
+
     // Avoid redundant re-sync if token is identical and already active
-    if (this.wallet.jwtToken === data.jwtToken && this.wallet.isLoggedIn && !this.wallet.sessionExpired) {
+    if (this.wallet.jwtToken === token && this.wallet.isLoggedIn && !this.wallet.sessionExpired) {
+      if (data.balance !== undefined && data.balance > 0 && this.wallet.balance !== data.balance) {
+        this.wallet = {
+          ...this.wallet,
+          balance: data.balance,
+          availableBalance: Math.max(0, data.balance - (this.wallet.exposure || 0)),
+        };
+        await storageService.saveWallet(this.wallet);
+        this.notify();
+      }
       return;
     }
 
     let aid = data.aid || '';
     let username = data.username || '';
+    let jwtBal = data.balance;
 
     try {
-      const parts = data.jwtToken.split('.');
+      const parts = token.split('.');
       if (parts.length >= 2) {
         const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
         const decoded = JSON.parse(safeBase64Decode(b64));
         if (!aid && (decoded.memberCode || decoded.aid || decoded.loginName)) aid = String(decoded.memberCode || decoded.aid || decoded.loginName);
         if (!username && (decoded.loginName || decoded.username || decoded.sub)) username = String(decoded.loginName || decoded.username || decoded.sub);
+        if (jwtBal === undefined && decoded.balance !== undefined) jwtBal = Number(decoded.balance);
       }
     } catch (e) {
       console.warn('[botEngine] Could not decode synced JWT:', e);
@@ -148,11 +167,15 @@ class BotEngine {
     if (cleanUser.startsWith('91_')) cleanUser = cleanUser.replace('91_', '');
     if (cleanUser.startsWith('user_')) cleanUser = cleanUser.replace('user_', '');
 
+    const initialBal = jwtBal !== undefined ? jwtBal : (this.wallet.balance || 0);
+
     this.wallet = {
       ...this.wallet,
-      jwtToken: data.jwtToken,
+      jwtToken: token,
       aid: aid || this.wallet.aid || (cleanUser ? 'user_' + cleanUser : ''),
       username: cleanUser || this.wallet.username || '',
+      balance: initialBal,
+      availableBalance: Math.max(0, initialBal - (this.wallet.exposure || 0)),
       isLoggedIn: true,
       sessionExpired: false,
       sessionExpiredReason: undefined,
@@ -163,10 +186,11 @@ class BotEngine {
     this.isRunning = true;
 
     await storageService.saveWallet(this.wallet);
+    this.notify();
 
     // Fetch live balance with the newly synchronized token
     try {
-      const balRes = await macbookApi.getBalance(this.wallet.aid, data.jwtToken);
+      const balRes = await macbookApi.getBalance(this.wallet.aid, token);
       if (balRes.success && balRes.balance !== undefined) {
         this.wallet = {
           ...this.wallet,
@@ -175,10 +199,14 @@ class BotEngine {
           availableBalance: balRes.availableBalance || balRes.balance,
         };
         await storageService.saveWallet(this.wallet);
+        this.notify();
       }
     } catch (err) {
       console.warn('[botEngine] Balance refresh after sync error:', err);
     }
+
+    // Immediately trigger live events refresh so in-play matches load
+    this.fetchRealLiveEvents();
 
     await this.addLog({
       type: 'INFO',
@@ -238,18 +266,13 @@ class BotEngine {
     this.notify();
   }
 
-  // Heartbeat check for active session and fresh balance from King18 API
+  // Heartbeat check for active session and fresh balance from Fairplay API
   async checkSessionAndBalance() {
     if (!this.wallet.isLoggedIn || !this.wallet.jwtToken) return;
 
     try {
       const res = await macbookApi.getBalance(this.wallet.aid, this.wallet.jwtToken);
-      if (!res.success) {
-        const err = String(res.error || '').toLowerCase();
-        if (err.includes('unauthorized') || err.includes('token') || err.includes('session') || err.includes('401')) {
-          this.handleSessionExpired('Account auto-logged out: MacBook365 was opened in another browser.');
-        }
-      } else {
+      if (res.success && res.balance !== undefined) {
         this.wallet = {
           ...this.wallet,
           balance: res.balance,

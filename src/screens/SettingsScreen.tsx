@@ -3,7 +3,7 @@ import { View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity, Switch
 import { Ionicons } from '@expo/vector-icons';
 import { Colors } from '../theme/colors';
 import { botEngine } from '../services/botEngine';
-import { fairplayApi } from '../services/fairplayApi';
+import { fairplayApi, safeBase64Decode } from '../services/fairplayApi';
 import { telegramService } from '../services/telegramService';
 import { soundService } from '../services/soundService';
 import { storageService, defaultProRiskGuardsConfig } from '../services/storage';
@@ -209,6 +209,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
 
       // Fetch real balance from Fairplay wallet
       const balanceRes = await fairplayApi.getBalance(aid, token);
+      const realBal = balanceRes.success && balanceRes.balance !== undefined ? balanceRes.balance : (res.balance || 0);
+      const realExp = balanceRes.success ? (balanceRes.exposure || 0) : 0;
+      const realAvail = balanceRes.success && balanceRes.availableBalance !== undefined ? balanceRes.availableBalance : Math.max(0, realBal - realExp);
 
       botEngine.updateWallet({
         username: cleanUser,
@@ -217,44 +220,72 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
         isLoggedIn: true,
         sessionExpired: false,
         sessionExpiredReason: undefined,
-        balance: balanceRes.balance || 0,
-        availableBalance: balanceRes.availableBalance || ((balanceRes.balance || 0) - (balanceRes.exposure || 0)),
-        exposure: balanceRes.exposure || 0,
+        balance: realBal,
+        availableBalance: realAvail,
+        exposure: realExp,
         isSimulationMode: false,
       });
 
-      setStatusMessage(`Connected successfully! Welcome @${cleanUser}. Real balance: ₹${(balanceRes.balance || 0).toLocaleString('en-IN')}`);
+      botEngine.fetchRealLiveEvents();
+
+      setStatusMessage(`Connected successfully! Welcome @${cleanUser}. Real balance: ₹${realBal.toLocaleString('en-IN')}`);
     } else {
       setStatusMessage('Error: ' + (res.error || 'Authentication rejected by Fairplay'));
     }
   };
 
-  const handleSaveDirectToken = () => {
+  const handleSaveDirectToken = async () => {
     if (!jwtToken) {
       alert('Please enter a valid JWT token');
       return;
     }
 
-    let aid = wallet.aid || 'user_token';
-    try {
-      const parts = jwtToken.split('.');
-      if (parts.length >= 2) {
-        const decoded = JSON.parse(atob(parts[1]));
-        if (decoded.aid) aid = decoded.aid;
-      }
-    } catch {
-      // Ignored
+    let token = jwtToken.trim();
+    if (token.startsWith('"') && token.endsWith('"')) {
+      try { token = JSON.parse(token); } catch {}
+    }
+    if (token.startsWith('Bearer ')) {
+      token = token.slice(7).trim();
     }
 
+    let aid = wallet.aid || '';
+    let extractedUser = wallet.username || '';
+    let extractedBal = 0;
+    try {
+      const parts = token.split('.');
+      if (parts.length >= 2) {
+        const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+        const decoded = JSON.parse(safeBase64Decode(b64));
+        if (decoded.memberCode) aid = decoded.memberCode;
+        else if (decoded.loginName) aid = decoded.loginName;
+        if (decoded.loginName && !extractedUser) {
+          let ln = decoded.loginName;
+          if (ln.startsWith('b') && ln.includes('.')) ln = ln.slice(4);
+          if (ln.startsWith('91_')) ln = ln.slice(3);
+          extractedUser = ln;
+        }
+        if (decoded.balance !== undefined) extractedBal = Number(decoded.balance);
+      }
+    } catch {}
+
+    const balanceRes = await fairplayApi.getBalance(aid, token);
+    const finalBal = balanceRes.success ? balanceRes.balance : extractedBal;
+    const finalAvail = balanceRes.success ? balanceRes.availableBalance : extractedBal;
+
     botEngine.updateWallet({
-      jwtToken,
+      jwtToken: token,
       aid,
+      username: extractedUser || wallet.username,
+      balance: finalBal,
+      availableBalance: finalAvail,
+      exposure: balanceRes.exposure || 0,
       isLoggedIn: true,
       sessionExpired: false,
       sessionExpiredReason: undefined,
       isSimulationMode: false,
     });
 
+    botEngine.fetchRealLiveEvents();
     setStatusMessage('JWT Token saved. Real money trading enabled.');
   };
 
