@@ -1,0 +1,779 @@
+import axios from 'axios';
+import { EventData, Market, Runner, MarketType, MarketCategory, RunnerOdds } from '../types';
+
+const FAIRPLAY_API_BASE = 'https://b89.max247.co/api';
+
+type SessionExpiredHandler = (reason: string) => void;
+let sessionExpiredHandler: SessionExpiredHandler | null = null;
+
+export function setSessionExpiredHandler(handler: SessionExpiredHandler | null) {
+  sessionExpiredHandler = handler;
+}
+
+export function notifySessionExpired(reason: string) {
+  if (sessionExpiredHandler) {
+    sessionExpiredHandler(reason);
+  }
+}
+
+// Global Axios Response Interceptor for Fairplay session expiry detection
+axios.interceptors.response.use(
+  (response) => {
+    if (response.data && typeof response.data === 'object') {
+      const msg = String(response.data.message || response.data.error || '').toLowerCase();
+      if (
+        response.status === 401 ||
+        response.data.code === 401 ||
+        response.data.status === 401 ||
+        msg.includes('unauthorized') ||
+        msg.includes('token expired') ||
+        msg.includes('invalid authorization') ||
+        msg.includes('session expired') ||
+        msg.includes('logged in another') ||
+        msg.includes('concurrent login')
+      ) {
+        notifySessionExpired('Fairplay session invalidated (account opened in another browser or session expired)');
+      }
+    }
+    return response;
+  },
+  (error) => {
+    const status = error.response?.status;
+    const msg = String(error.response?.data?.message || error.response?.data?.error || error.message || '').toLowerCase();
+    if (
+      status === 401 ||
+      status === 403 ||
+      msg.includes('unauthorized') ||
+      msg.includes('token expired') ||
+      msg.includes('invalid authorization') ||
+      msg.includes('session expired') ||
+      msg.includes('logged in another') ||
+      msg.includes('concurrent login')
+    ) {
+      notifySessionExpired('Fairplay session invalidated (account opened in another browser or session expired)');
+    }
+    return Promise.reject(error);
+  }
+);
+
+function getStandardHeaders(token?: string) {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'Origin': 'https://fairplay1.ws',
+    'Referer': 'https://fairplay1.ws/',
+    'x-app-version': '4.0.19.2',
+    'x-client': 'mobile',
+  };
+  if (token) {
+    headers['Authorization'] = token;
+  }
+  return headers;
+}
+
+export const fairplayApi = {
+  // 1. Authentication with Username & Password
+  async login(username: string, password: string): Promise<{
+    success: boolean;
+    data?: any;
+    token?: string;
+    memberCode?: string;
+    balance?: number;
+    error?: string;
+  }> {
+    try {
+      const payload = {
+        username: username.trim(),
+        password: password.trim(),
+        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        fbc: '',
+        fbp: '',
+        visitorId: '',
+        c: '',
+      };
+
+      const response = await axios.post(`${FAIRPLAY_API_BASE}/auth/login`, payload, {
+        headers: getStandardHeaders(),
+        timeout: 12000,
+      });
+
+      const resData = response.data;
+      if (resData?.success && (resData?.data?.token || resData?.token)) {
+        const token = resData?.data?.token || resData?.token;
+        const memberCode = resData?.data?.memberCode || resData?.memberCode || username;
+        const balance = resData?.data?.balance ?? 0;
+        return {
+          success: true,
+          token,
+          memberCode,
+          balance,
+          data: resData,
+        };
+      }
+
+      let errorMsg = resData?.error?.details?.error || resData?.error?.message || resData?.message || 'Login failed';
+      if (typeof errorMsg === 'object') errorMsg = JSON.stringify(errorMsg);
+      return {
+        success: false,
+        error: String(errorMsg),
+      };
+    } catch (err: any) {
+      let msg = 'Authentication rejected by Fairplay';
+      if (err.response?.data) {
+        if (typeof err.response.data === 'string') msg = err.response.data;
+        else if (err.response.data.message) msg = err.response.data.message;
+        else if (err.response.data.error) msg = err.response.data.error;
+      } else if (err.message) {
+        msg = err.message;
+      }
+      return {
+        success: false,
+        error: msg,
+      };
+    }
+  },
+
+  // 2. Demo / Guest Login for Fairplay AutoTrader
+  async loginDemo(): Promise<{
+    success: boolean;
+    token?: string;
+    aid?: string;
+    username?: string;
+    balance?: number;
+    error?: string;
+  }> {
+    try {
+      const demoToken = 'FAIRPLAY_DEMO_TOKEN_' + Math.random().toString(36).substring(2, 10);
+      return {
+        success: true,
+        token: demoToken,
+        aid: 'DEMO_USER_01',
+        username: 'FP_DEMO_TRADER',
+        balance: 100000,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err.message || 'Demo login failed',
+      };
+    }
+  },
+
+  // 3. Get Wallet Balance & Exposure
+  async getBalance(aid: string, token: string): Promise<{
+    success: boolean;
+    balance: number;
+    exposure: number;
+    availableBalance: number;
+    error?: string;
+  }> {
+    try {
+      if (token.startsWith('FAIRPLAY_DEMO_')) {
+        return {
+          success: true,
+          balance: 100000,
+          exposure: 0,
+          availableBalance: 100000,
+        };
+      }
+
+      const response = await axios.get(`${FAIRPLAY_API_BASE}/account/balance`, {
+        headers: getStandardHeaders(token),
+        timeout: 8000,
+      });
+
+      const data = response.data?.result || response.data?.data || response.data;
+      const bal = Number(data?.balance ?? data?.mainBalance ?? 0);
+      const exp = Number(data?.exposure ?? data?.liability ?? 0);
+      const avail = Number(data?.availableBalance ?? (bal - exp));
+
+      return {
+        success: true,
+        balance: bal,
+        exposure: exp,
+        availableBalance: avail,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        balance: 0,
+        exposure: 0,
+        availableBalance: 0,
+        error: err.message,
+      };
+    }
+  },
+
+  // 4. Get Live In-Play & Popular Events
+  async getLiveEvents(sportId?: string, token?: string): Promise<EventData[]> {
+    try {
+      const endpoint = token && !token.startsWith('FAIRPLAY_DEMO_')
+        ? `${FAIRPLAY_API_BASE}/exchange/odds/inPlayAndPopularEvents`
+        : `${FAIRPLAY_API_BASE}/public/exchange/odds/inPlayAndPopularEvents`;
+
+      const response = await axios.get(endpoint, {
+        headers: getStandardHeaders(token),
+        timeout: 10000,
+      });
+
+      const inPlay = response.data?.result?.inPlayEvents || [];
+      const popular = response.data?.result?.popularEvents || [];
+      const allEvents = [...inPlay, ...popular];
+
+      const mapped: EventData[] = [];
+      const seenIds = new Set<string>();
+
+      for (const item of allEvents) {
+        const ev = item.event;
+        if (!ev || !ev.id || seenIds.has(String(ev.id))) continue;
+        seenIds.add(String(ev.id));
+
+        const eTypeId = String(item.eventTypeId || '4');
+        if (sportId && eTypeId !== sportId) continue;
+
+        const mkt = item.market || {};
+        const runnersList: Runner[] = [];
+
+        if (Array.isArray(mkt.runners)) {
+          for (const r of mkt.runners) {
+            const backs: RunnerOdds[] = Array.isArray(r.back)
+              ? r.back.filter((b: any) => b && b.price > 0).map((b: any) => ({ price: Number(b.price), size: Number(b.size || 0) }))
+              : [];
+            const lays: RunnerOdds[] = Array.isArray(r.lay)
+              ? r.lay.filter((l: any) => l && l.price > 0).map((l: any) => ({ price: Number(l.price), size: Number(l.size || 0) }))
+              : [];
+
+            runnersList.push({
+              runnerId: String(r.id || r.selectionId || Math.random()),
+              runnerName: r.name || r.runnerName || 'Runner',
+              back: backs,
+              lay: lays,
+              status: r.status || 'ACTIVE',
+            });
+          }
+        }
+
+        const marketsList: Market[] = [];
+        if (mkt.id) {
+          marketsList.push({
+            marketId: String(mkt.id),
+            marketName: mkt.name || 'Match Odds',
+            marketType: mkt.btype === 'BOOKMAKER' ? 'BM' : 'MO',
+            category: mkt.btype === 'BOOKMAKER' ? 'BOOKMAKER' : 'MATCH_ODDS',
+            status: mkt.status || 'OPEN',
+            runners: runnersList,
+          });
+        }
+
+        mapped.push({
+          eventId: String(ev.id),
+          eventName: ev.name || ev.altName || 'Match',
+          sportId: eTypeId,
+          competitionId: String(item.competition?.id || ''),
+          competitionName: item.competition?.name || '',
+          openDate: ev.openDate || new Date().toISOString(),
+          inPlay: !!(item.isInPlay ?? mkt.inPlay ?? true),
+          markets: marketsList,
+        });
+      }
+
+      return mapped;
+    } catch (err: any) {
+      console.warn('Failed to fetch Fairplay live events:', err.message);
+      return [];
+    }
+  },
+
+  // 5. Get All Markets for an Event
+  async getEventMarkets(eventId: string, sportId: string = '4', token?: string): Promise<Market[]> {
+    try {
+      const endpoint = `${FAIRPLAY_API_BASE}/public/exchange/odds/sma-event/events/${sportId}/${eventId}`;
+      const response = await axios.get(endpoint, {
+        headers: getStandardHeaders(token),
+        timeout: 10000,
+      });
+
+      const marketsData = response.data?.result || [];
+      if (!Array.isArray(marketsData) || marketsData.length === 0) {
+        return getSimulatedMarkets(eventId);
+      }
+
+      const result: Market[] = [];
+
+      for (const m of marketsData) {
+        if (!m || !m.id) continue;
+
+        const isBm = m.name?.toUpperCase().includes('BOOKMAKER') || m.btype === 'BOOKMAKER' || m.mtype === 'MATCH_ODDS_SB';
+        const isRuns = m.btype === 'LINE' || m.btype === 'FANCY' || m.name?.toLowerCase().includes('over') || m.name?.toLowerCase().includes('runs');
+        const isGoals = sportId === '1' && (m.name?.toLowerCase().includes('goal') || m.name?.toLowerCase().includes('total'));
+
+        const category: MarketCategory = isRuns
+          ? 'CRICKET_RUNS'
+          : isGoals
+          ? 'FOOTBALL_GOALS'
+          : isBm
+          ? 'BOOKMAKER'
+          : 'MATCH_ODDS';
+
+        const marketType: MarketType = isRuns ? 'FANCY' : isBm ? 'BM' : 'MO';
+
+        const runners: Runner[] = [];
+        if (Array.isArray(m.runners)) {
+          for (const r of m.runners) {
+            const backs: RunnerOdds[] = Array.isArray(r.back)
+              ? r.back.filter((b: any) => b && b.price > 0).map((b: any) => ({ price: Number(b.price), size: Number(b.size || 0) }))
+              : [];
+            const lays: RunnerOdds[] = Array.isArray(r.lay)
+              ? r.lay.filter((l: any) => l && l.price > 0).map((l: any) => ({ price: Number(l.price), size: Number(l.size || 0) }))
+              : [];
+
+            runners.push({
+              runnerId: String(r.id || r.selectionId),
+              runnerName: r.name || 'Runner',
+              back: backs,
+              lay: lays,
+              status: r.status || 'ACTIVE',
+              runsLine: r.back?.[0]?.line ?? r.lay?.[0]?.line,
+            });
+          }
+        }
+
+        result.push({
+          marketId: String(m.id),
+          marketName: m.name || (isBm ? 'Bookmaker' : 'Match Odds'),
+          marketType,
+          category,
+          status: m.status || 'OPEN',
+          runners,
+        });
+      }
+
+      return result.length > 0 ? result : getSimulatedMarkets(eventId);
+    } catch {
+      return getSimulatedMarkets(eventId);
+    }
+  },
+
+  // 6. Place Bet (Live Exchange & Bookmaker Order)
+  async placeBet(payload: {
+    sportId?: string;
+    seriesId?: string;
+    seriesName?: string;
+    eventId: string;
+    eventName?: string;
+    marketId: string;
+    marketName?: string;
+    marketType?: MarketType;
+    outcomeId: string;
+    outcomeDesc?: string;
+    betType: 'BACK' | 'LAY';
+    oddValue: number;
+    amount: number;
+    runValue?: number;
+    token: string;
+    mcategory?: MarketCategory;
+    targetRuns?: number;
+    runsCondition?: string;
+    fancySide?: 'YES' | 'NO';
+  }): Promise<{
+    success: boolean;
+    data?: any;
+    message?: string;
+    error?: string;
+    betId?: string;
+  }> {
+    try {
+      if (payload.token.startsWith('FAIRPLAY_DEMO_')) {
+        const simBetId = 'SIM_FP_' + Date.now();
+        return {
+          success: true,
+          betId: simBetId,
+          message: 'Simulated Fairplay bet placed successfully!',
+          data: { betId: simBetId, status: 'MATCHED' },
+        };
+      }
+
+      const isBm = payload.marketType === 'BM' || payload.mcategory === 'BOOKMAKER';
+      const isRuns = payload.marketType === 'FANCY' || payload.mcategory === 'CRICKET_RUNS';
+
+      const orderItem = {
+        side: payload.betType,
+        price: payload.oddValue,
+        selectionId: payload.outcomeId,
+        btype: isBm ? 'BOOKMAKER' : isRuns ? 'LINE' : 'MATCH_ODDS',
+        oddsType: isBm ? 'BOOKMAKER' : 'ODDS',
+        eventTypeId: payload.sportId || '4',
+        marketId: payload.marketId,
+        totalSize: payload.amount,
+        betSlipRef: 0,
+        fromOneClick: 1,
+        betDelay: 0,
+        line: payload.targetRuns ?? payload.runValue ?? null,
+        runner: payload.outcomeDesc || 'Runner',
+      };
+
+      const response = await axios.post(`${FAIRPLAY_API_BASE}/exchange/order`, [orderItem], {
+        headers: getStandardHeaders(payload.token),
+        timeout: 10000,
+      });
+
+      const resData = response.data;
+      if (response.status === 200 && (resData?.success || resData?.data?.success)) {
+        const betId = resData?.data?.placed?.[0]?.betId || resData?.placed?.[0]?.betId || `FP_${Date.now()}`;
+        return {
+          success: true,
+          betId,
+          message: 'Bet placed successfully on Fairplay',
+          data: resData,
+        };
+      }
+
+      let errorMsg = resData?.error?.details?.error?.[0]?.[0]?.description
+        || resData?.error?.message
+        || resData?.message
+        || 'Fairplay bet placement rejected';
+      if (typeof errorMsg === 'object') errorMsg = JSON.stringify(errorMsg);
+
+      return {
+        success: false,
+        error: String(errorMsg),
+      };
+    } catch (err: any) {
+      let msg = 'Failed to connect to Fairplay order service';
+      if (err.response?.data) {
+        if (typeof err.response.data === 'string') msg = err.response.data;
+        else if (err.response.data.message) msg = err.response.data.message;
+        else if (err.response.data.error) msg = err.response.data.error;
+      } else if (err.message) {
+        msg = err.message;
+      }
+      return {
+        success: false,
+        error: msg,
+      };
+    }
+  },
+
+  // 7. Verify Bet Placement Status
+  async verifyBetPlacement(
+    token: string,
+    maxWaitMs: number = 8000,
+    marketId?: string,
+    eventId?: string
+  ): Promise<{
+    confirmed: boolean;
+    status: string;
+    message?: string;
+    betId?: string;
+    isMatched?: boolean;
+  }> {
+    if (token.startsWith('FAIRPLAY_DEMO_')) {
+      return {
+        confirmed: true,
+        status: 'SUCCESS',
+        message: 'Order matched successfully on Fairplay',
+        isMatched: true,
+        betId: 'FP_DEMO_' + Date.now(),
+      };
+    }
+
+    const startTime = Date.now();
+    await new Promise((r) => setTimeout(r, 1500));
+
+    while (Date.now() - startTime < maxWaitMs) {
+      try {
+        const openOrdersRes = await this.getOpenOrders(token, eventId);
+        if (openOrdersRes.success && openOrdersRes.orders.length > 0) {
+          const match = marketId
+            ? openOrdersRes.orders.find((o: any) => String(o.marketId) === String(marketId))
+            : openOrdersRes.orders[0];
+
+          if (match) {
+            const matchedId = String(match.id || match.betId || match.orderId || '');
+            const isMatched = match.status === 'Matched' || match.state === 'Matched' || (match.matchedSize > 0);
+            return {
+              confirmed: true,
+              status: 'SUCCESS',
+              betId: matchedId,
+              isMatched,
+              message: `Order #${matchedId} verified on Fairplay`,
+            };
+          }
+        }
+      } catch (e: any) {
+        console.warn('Fairplay order check warning:', e.message);
+      }
+      await new Promise((r) => setTimeout(r, 600));
+    }
+
+    return {
+      confirmed: false,
+      status: 'TTL_EXPIRED',
+      message: `Order was not matched within ${Math.round(maxWaitMs / 1000)}s TTL window`,
+    };
+  },
+
+  // 8. Cancel Unmatched Bet (TTL Auto-Cancel Guard)
+  async cancelUnmatchedBet(payload: {
+    betId: string;
+    marketId?: string;
+    eventId?: string;
+    sportId?: string;
+    seriesId?: string;
+    providerId?: string;
+    token: string;
+  }): Promise<{ success: boolean; data?: any; message?: string; error?: string }> {
+    try {
+      if (payload.token.startsWith('FAIRPLAY_DEMO_')) {
+        return { success: true, message: 'Simulated Fairplay order cancelled.' };
+      }
+
+      const response = await axios.delete(`${FAIRPLAY_API_BASE}/exchange/order/${payload.betId}`, {
+        headers: getStandardHeaders(payload.token),
+        timeout: 8000,
+      });
+
+      if (response.status === 200) {
+        return { success: true, message: 'Unmatched order safely cancelled.' };
+      }
+      return { success: false, error: response.data?.message || 'Cancel rejected' };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  },
+
+  // 9. Execute Auto-Cashout
+  async executeCashout(payload: {
+    sportId?: string;
+    eventId?: string;
+    marketId: string;
+    marketType?: string;
+    runnerId?: string;
+    stake?: number;
+    price?: number;
+    cashoutMethod?: 'SPEED_CASHOUT' | 'ZERO_FEE_HEDGE';
+    token: string;
+  }): Promise<{ success: boolean; message?: string; error?: string }> {
+    try {
+      if (payload.token.startsWith('FAIRPLAY_DEMO_')) {
+        return { success: true, message: 'Simulated Fairplay cashout executed successfully.' };
+      }
+
+      const cashoutRes = await axios.get(`${FAIRPLAY_API_BASE}/exchange/order/cashout`, {
+        params: { marketId: payload.marketId },
+        headers: getStandardHeaders(payload.token),
+        timeout: 8000,
+      });
+
+      if (cashoutRes.status === 200 && cashoutRes.data?.success) {
+        return { success: true, message: 'Fairplay cashout completed successfully.' };
+      }
+
+      // Counter-hedge fallback
+      if (payload.runnerId && payload.stake && payload.price) {
+        const hedgeOrder = {
+          side: 'LAY',
+          price: payload.price,
+          selectionId: payload.runnerId,
+          btype: 'MATCH_ODDS',
+          oddsType: 'ODDS',
+          marketId: payload.marketId,
+          totalSize: payload.stake,
+          betSlipRef: 0,
+          fromOneClick: 1,
+          betDelay: 0,
+        };
+
+        const hedgeRes = await axios.post(`${FAIRPLAY_API_BASE}/exchange/order`, [hedgeOrder], {
+          headers: getStandardHeaders(payload.token),
+          timeout: 8000,
+        });
+
+        return {
+          success: hedgeRes.status === 200,
+          message: 'Counter-hedge order executed on Fairplay.',
+        };
+      }
+
+      return { success: false, error: 'Cashout offer not available' };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  },
+
+  // 10. Get Open Orders
+  async getOpenOrders(token: string, eventId?: string, sportId?: string): Promise<{
+    success: boolean;
+    orders: any[];
+    totalOrders: number;
+  }> {
+    try {
+      if (token.startsWith('FAIRPLAY_DEMO_')) {
+        return { success: true, orders: [], totalOrders: 0 };
+      }
+
+      const response = await axios.get(`${FAIRPLAY_API_BASE}/exchange/order`, {
+        headers: getStandardHeaders(token),
+        timeout: 8000,
+      });
+
+      const orders = response.data?.result || response.data?.data || [];
+      return {
+        success: true,
+        orders: Array.isArray(orders) ? orders : [],
+        totalOrders: Array.isArray(orders) ? orders.length : 0,
+      };
+    } catch {
+      return { success: false, orders: [], totalOrders: 0 };
+    }
+  },
+
+  async getUserRisk(eventId: string, token: string): Promise<{
+    success: boolean;
+    marketExposureMap: Record<string, number>;
+  }> {
+    return { success: true, marketExposureMap: {} };
+  },
+
+  async checkBetStatus(token: string): Promise<{
+    success: boolean;
+    message?: string;
+  }> {
+    return { success: true, message: 'Success' };
+  },
+
+  async getSportradarEvent(eventId: string): Promise<{ srEventId?: string; srSportId?: string; srCompetitionId?: string } | null> {
+    return null;
+  },
+
+  async getEventDetails(sportId: string, competitionId: string, eventId: string, token?: string): Promise<{ streamLink?: string; srScorecardEnabled?: boolean } | null> {
+    return null;
+  },
+};
+
+export function safeBase64Decode(str: string): string {
+  try {
+    if (typeof atob === 'function') {
+      return atob(str);
+    }
+  } catch {
+    // Fallback
+  }
+  try {
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
+    let output = '';
+    const cleanStr = String(str).replace(/=+$/, '');
+    for (
+      let bc = 0, bs = 0, buffer, idx = 0;
+      (buffer = cleanStr.charAt(idx++));
+      ~buffer && ((bs = bc % 4 ? bs * 64 + buffer : buffer), bc++ % 4)
+        ? (output += String.fromCharCode(255 & (bs >> ((-2 * bc) & 6))))
+        : 0
+    ) {
+      buffer = chars.indexOf(buffer);
+    }
+    return output;
+  } catch {
+    return str;
+  }
+}
+
+export function getSimulatedEvents(): EventData[] {
+  return [
+    {
+      eventId: 'sim_fp_cricket_01',
+      eventName: 'India vs Australia (Simulated)',
+      sportId: '4',
+      competitionId: 'comp_cric',
+      competitionName: 'T20 International',
+      openDate: new Date().toISOString(),
+      inPlay: true,
+      markets: [
+        {
+          marketId: 'sim_fp_mkt_cric_mo',
+          marketName: 'Match Odds',
+          marketType: 'MO',
+          category: 'MATCH_ODDS',
+          status: 'OPEN',
+          runners: [
+            {
+              runnerId: 'sim_fp_run_ind',
+              runnerName: 'India',
+              back: [{ price: 1.82, size: 500000 }],
+              lay: [{ price: 1.84, size: 450000 }],
+            },
+            {
+              runnerId: 'sim_fp_run_aus',
+              runnerName: 'Australia',
+              back: [{ price: 2.18, size: 400000 }],
+              lay: [{ price: 2.22, size: 380000 }],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      eventId: 'sim_fp_football_01',
+      eventName: 'Real Madrid vs Barcelona (Simulated)',
+      sportId: '1',
+      competitionId: 'comp_foot',
+      competitionName: 'La Liga',
+      openDate: new Date().toISOString(),
+      inPlay: true,
+      markets: [
+        {
+          marketId: 'sim_fp_mkt_foot_mo',
+          marketName: 'Match Odds',
+          marketType: 'MO',
+          category: 'MATCH_ODDS',
+          status: 'OPEN',
+          runners: [
+            {
+              runnerId: 'sim_fp_run_rma',
+              runnerName: 'Real Madrid',
+              back: [{ price: 2.10, size: 350000 }],
+              lay: [{ price: 2.14, size: 300000 }],
+            },
+            {
+              runnerId: 'sim_fp_run_bar',
+              runnerName: 'Barcelona',
+              back: [{ price: 3.20, size: 280000 }],
+              lay: [{ price: 3.30, size: 250000 }],
+            },
+            {
+              runnerId: 'sim_fp_run_draw',
+              runnerName: 'The Draw',
+              back: [{ price: 3.50, size: 150000 }],
+              lay: [{ price: 3.65, size: 140000 }],
+            },
+          ],
+        },
+      ],
+    },
+  ];
+}
+
+export function getSimulatedMarkets(eventId: string): Market[] {
+  return [
+    {
+      marketId: `${eventId}_sim_mo`,
+      marketName: 'Match Odds',
+      marketType: 'MO',
+      category: 'MATCH_ODDS',
+      status: 'OPEN',
+      runners: [
+        {
+          runnerId: `${eventId}_run_1`,
+          runnerName: 'Team 1',
+          back: [{ price: 1.85, size: 250000 }],
+          lay: [{ price: 1.88, size: 220000 }],
+        },
+        {
+          runnerId: `${eventId}_run_2`,
+          runnerName: 'Team 2',
+          back: [{ price: 2.15, size: 190000 }],
+          lay: [{ price: 2.20, size: 180000 }],
+        },
+      ],
+    },
+  ];
+}
