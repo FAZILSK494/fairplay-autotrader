@@ -181,7 +181,7 @@ function MainApp() {
                   SESSION TERMINATED (AUTO-LOGGED OUT)
                 </Text>
                 <Text style={styles.sessionAlertText}>
-                  MacBook365 logged you out because your account was opened in another browser. Auto-trading is paused.
+                  Fairplay logged you out because your account was opened in another browser. Auto-trading is paused.
                 </Text>
               </View>
               <TouchableOpacity

@@ -16,9 +16,49 @@ export function notifySessionExpired(reason: string) {
   }
 }
 
+export function formatFairplayUsername(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+  // If user already specified country code like 91_8885671943 or contains underscore
+  if (trimmed.includes('_')) return trimmed;
+
+  const cleanDigits = trimmed.replace(/\D/g, '');
+  // 10 digits -> Indian mobile number
+  if (cleanDigits.length === 10) {
+    return `91_${cleanDigits}`;
+  }
+  // 12 digits starting with 91 -> Indian mobile number with country code
+  if (cleanDigits.length === 12 && cleanDigits.startsWith('91')) {
+    return `91_${cleanDigits.slice(2)}`;
+  }
+  // Started with +
+  if (trimmed.startsWith('+')) {
+    if (cleanDigits.startsWith('91') && cleanDigits.length === 12) {
+      return `91_${cleanDigits.slice(2)}`;
+    }
+    return cleanDigits;
+  }
+  return trimmed;
+}
+
+function generateVisitorId(): string {
+  let s = '';
+  const hex = '0123456789abcdef';
+  for (let i = 0; i < 32; i++) {
+    s += hex[Math.floor(Math.random() * 16)];
+  }
+  return s;
+}
+
 // Global Axios Response Interceptor for Fairplay session expiry detection
 axios.interceptors.response.use(
   (response) => {
+    const url = response.config?.url || '';
+    // Never trigger session invalidation for login calls
+    if (url.includes('/auth/login') || url.includes('/auth/b2b/login')) {
+      return response;
+    }
+
     if (response.data && typeof response.data === 'object') {
       const msg = String(response.data.message || response.data.error || '').toLowerCase();
       if (
@@ -38,6 +78,12 @@ axios.interceptors.response.use(
     return response;
   },
   (error) => {
+    const url = error.config?.url || '';
+    // Critical: NEVER notify session expired for login attempts!
+    if (url.includes('/auth/login') || url.includes('/auth/b2b/login')) {
+      return Promise.reject(error);
+    }
+
     const status = error.response?.status;
     const msg = String(error.response?.data?.message || error.response?.data?.error || error.message || '').toLowerCase();
     if (
@@ -71,8 +117,8 @@ function getStandardHeaders(token?: string) {
 }
 
 export const fairplayApi = {
-  // 1. Authentication with Username & Password
-  async login(username: string, password: string): Promise<{
+  // 1. Authentication with Username & Password (handles phone numbers, country codes, and User IDs)
+  async login(rawUsername: string, password: string): Promise<{
     success: boolean;
     data?: any;
     token?: string;
@@ -80,56 +126,132 @@ export const fairplayApi = {
     balance?: number;
     error?: string;
   }> {
-    try {
-      const payload = {
-        username: username.trim(),
-        password: password.trim(),
-        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        fbc: '',
-        fbp: '',
-        visitorId: '',
-        c: '',
-      };
+    const trimmed = rawUsername.trim();
+    const formatted = formatFairplayUsername(trimmed);
 
-      const response = await axios.post(`${FAIRPLAY_API_BASE}/auth/login`, payload, {
-        headers: getStandardHeaders(),
-        timeout: 12000,
-      });
+    // Candidates to attempt: formatted (91_xxxxxxxxxx) first, fallback to raw input if needed
+    const attempts = formatted !== trimmed ? [formatted, trimmed] : [trimmed];
+    let lastError = 'Login failed';
 
-      const resData = response.data;
-      if (resData?.success && (resData?.data?.token || resData?.token)) {
-        const token = resData?.data?.token || resData?.token;
-        const memberCode = resData?.data?.memberCode || resData?.memberCode || username;
-        const balance = resData?.data?.balance ?? 0;
+    for (const userCandidate of attempts) {
+      try {
+        const payload = {
+          username: userCandidate,
+          password: password.trim(),
+          userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+          fbc: '',
+          fbp: '',
+          visitorId: generateVisitorId(),
+          c: '',
+        };
+
+        const response = await axios.post(`${FAIRPLAY_API_BASE}/auth/login`, payload, {
+          headers: getStandardHeaders(),
+          timeout: 12000,
+        });
+
+        const resData = response.data;
+        const token =
+          response.headers['authorization'] ||
+          response.headers['Authorization'] ||
+          resData?.data?.token ||
+          resData?.result?.token ||
+          resData?.token;
+
+        if ((resData?.success || token) && token) {
+          let memberCode =
+            resData?.data?.memberCode ||
+            resData?.result?.userProfile?.memberCode ||
+            resData?.memberCode;
+          let balance = Number(
+            resData?.data?.balance ?? resData?.result?.userProfile?.balance ?? 0
+          );
+
+          if (token && typeof token === 'string' && token.includes('.')) {
+            try {
+              const parts = token.split('.');
+              if (parts[1]) {
+                const normalized = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+                const padded = normalized.padEnd(
+                  normalized.length + ((4 - (normalized.length % 4)) % 4),
+                  '='
+                );
+                const jsonStr = decodeURIComponent(
+                  atob(padded)
+                    .split('')
+                    .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
+                    .join('')
+                );
+                const decoded = JSON.parse(jsonStr);
+                if (decoded) {
+                  if (!memberCode) {
+                    memberCode = decoded.memberCode || decoded.loginName || decoded.sub;
+                  }
+                  if (decoded.balance !== undefined && !balance) {
+                    balance = Number(decoded.balance);
+                  }
+                }
+              }
+            } catch {}
+          }
+
+          return {
+            success: true,
+            token,
+            memberCode: memberCode || userCandidate,
+            balance,
+            data: resData,
+          };
+        }
+
+        let errorMsg =
+          resData?.error?.details?.error ||
+          resData?.error?.message ||
+          resData?.error ||
+          resData?.message ||
+          'Login failed';
+        if (typeof errorMsg === 'object') errorMsg = JSON.stringify(errorMsg);
+        lastError = String(errorMsg);
+
+        // If error is AUTH014 (user not found with prefix), try next attempt
+        if (String(errorMsg).includes('AUTH014') && attempts.indexOf(userCandidate) < attempts.length - 1) {
+          continue;
+        }
+
         return {
-          success: true,
-          token,
-          memberCode,
-          balance,
-          data: resData,
+          success: false,
+          error: String(errorMsg),
+        };
+      } catch (err: any) {
+        let msg = 'Authentication rejected by Fairplay';
+        if (err.response?.data) {
+          const d = err.response.data;
+          if (typeof d === 'string') msg = d;
+          else if (d.error?.details?.error) msg = d.error.details.error;
+          else if (d.error) msg = typeof d.error === 'string' ? d.error : JSON.stringify(d.error);
+          else if (d.message) msg = d.message;
+          else if (d.status?.statusDesc) msg = d.status.statusDesc;
+        } else if (err.message) {
+          msg = err.message;
+        }
+        lastError = msg;
+
+        // If error is AUTH014, try the other candidate
+        if (msg.includes('AUTH014') && attempts.indexOf(userCandidate) < attempts.length - 1) {
+          continue;
+        }
+
+        return {
+          success: false,
+          error: msg,
         };
       }
-
-      let errorMsg = resData?.error?.details?.error || resData?.error?.message || resData?.message || 'Login failed';
-      if (typeof errorMsg === 'object') errorMsg = JSON.stringify(errorMsg);
-      return {
-        success: false,
-        error: String(errorMsg),
-      };
-    } catch (err: any) {
-      let msg = 'Authentication rejected by Fairplay';
-      if (err.response?.data) {
-        if (typeof err.response.data === 'string') msg = err.response.data;
-        else if (err.response.data.message) msg = err.response.data.message;
-        else if (err.response.data.error) msg = err.response.data.error;
-      } else if (err.message) {
-        msg = err.message;
-      }
-      return {
-        success: false,
-        error: msg,
-      };
     }
+
+    return {
+      success: false,
+      error: lastError,
+    };
   },
 
   // 2. Demo / Guest Login for Fairplay AutoTrader
@@ -176,16 +298,51 @@ export const fairplayApi = {
         };
       }
 
-      const response = await axios.get(`${FAIRPLAY_API_BASE}/account/balance`, {
-        headers: getStandardHeaders(token),
-        timeout: 8000,
-      });
+      const headers = getStandardHeaders(token);
+      let bal = 0;
+      let exp = 0;
 
-      const data = response.data?.result || response.data?.data || response.data;
-      const bal = Number(data?.balance ?? data?.mainBalance ?? 0);
-      const exp = Number(data?.exposure ?? data?.liability ?? 0);
-      const avail = Number(data?.availableBalance ?? (bal - exp));
+      // 1. Fetch balance via /account/{memberCode}/balance
+      try {
+        const balUrl = aid
+          ? `${FAIRPLAY_API_BASE}/account/${encodeURIComponent(aid)}/balance`
+          : `${FAIRPLAY_API_BASE}/account/balance`;
+        const balRes = await axios.get(balUrl, { headers, timeout: 8000 });
+        const data = balRes.data?.result || balRes.data?.data || balRes.data;
+        bal = Number(data?.balance ?? data?.mainBalance ?? data?.amount ?? 0);
+        if (data?.exposure !== undefined) exp = Number(data.exposure);
+      } catch {
+        // Fallback: try generic /account/balance
+        try {
+          const balRes2 = await axios.get(`${FAIRPLAY_API_BASE}/account/balance`, { headers, timeout: 8000 });
+          const data2 = balRes2.data?.result || balRes2.data?.data || balRes2.data;
+          bal = Number(data2?.balance ?? data2?.mainBalance ?? 0);
+          if (data2?.exposure !== undefined) exp = Number(data2.exposure);
+        } catch {}
+      }
 
+      // 2. Fetch exposure via /exposure/pnl/{memberCode}/event if not provided in balance call
+      if (aid && exp === 0) {
+        try {
+          const expRes = await axios.get(
+            `${FAIRPLAY_API_BASE}/exposure/pnl/${encodeURIComponent(aid)}/event`,
+            { headers, timeout: 8000 }
+          );
+          const expData = expRes.data?.result || expRes.data?.data || expRes.data;
+          if (Array.isArray(expData)) {
+            exp = expData.reduce(
+              (sum: number, item: any) => sum + Math.abs(Number(item.exposure || item.liability || 0)),
+              0
+            );
+          } else if (typeof expData === 'number') {
+            exp = Math.abs(expData);
+          } else if (expData?.totalExposure !== undefined) {
+            exp = Math.abs(Number(expData.totalExposure));
+          }
+        } catch {}
+      }
+
+      const avail = Math.max(0, bal - exp);
       return {
         success: true,
         balance: bal,

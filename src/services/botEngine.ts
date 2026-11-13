@@ -136,8 +136,8 @@ class BotEngine {
       if (parts.length >= 2) {
         const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
         const decoded = JSON.parse(safeBase64Decode(b64));
-        if (!aid && decoded.aid) aid = String(decoded.aid);
-        if (!username && (decoded.username || decoded.sub)) username = String(decoded.username || decoded.sub);
+        if (!aid && (decoded.memberCode || decoded.aid || decoded.loginName)) aid = String(decoded.memberCode || decoded.aid || decoded.loginName);
+        if (!username && (decoded.loginName || decoded.username || decoded.sub)) username = String(decoded.loginName || decoded.username || decoded.sub);
       }
     } catch (e) {
       console.warn('[botEngine] Could not decode synced JWT:', e);
@@ -147,7 +147,7 @@ class BotEngine {
       ...this.wallet,
       jwtToken: data.jwtToken,
       aid: aid || this.wallet.aid || 'user_' + (username || 'active'),
-      username: username || this.wallet.username || 'MacBookTrader',
+      username: username || this.wallet.username || 'FairplayTrader',
       isLoggedIn: true,
       sessionExpired: false,
       sessionExpiredReason: undefined,

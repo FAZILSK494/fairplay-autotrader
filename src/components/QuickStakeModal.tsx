@@ -323,7 +323,7 @@ export const QuickStakeModal: React.FC<QuickStakeModalProps> = ({
                     <View style={styles.noBotNotice}>
                       <Ionicons name="checkmark-circle" size={15} color="#10b981" />
                       <Text style={styles.noBotNoticeText}>
-                        Zero bot rules activated. This bet is live on MacBook365 and tracked under Open Bets & Cashout.
+                        Zero bot rules activated. This bet is live on Fairplay and tracked under Open Bets & Cashout.
                       </Text>
                     </View>
                   )}

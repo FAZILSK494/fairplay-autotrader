@@ -153,7 +153,7 @@ export const ActivePositionCard: React.FC<PositionCardProps> = ({
           <View style={{ flex: 1, marginLeft: 6 }}>
             <Text style={styles.noBetWarningTitle}>No Matched Bet On Exchange</Text>
             <Text style={styles.noBetWarningSub}>
-              Bet was rejected, canceled, or closed on MacBook365. Phantom cashout disabled.
+              Bet was rejected, canceled, or closed on Fairplay. Phantom cashout disabled.
             </Text>
           </View>
           {onRemove && (

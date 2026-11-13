@@ -134,7 +134,7 @@ export const AutoCashoutScreen: React.FC<AutoCashoutProps> = ({
             <Ionicons name="shield-outline" size={32} color={Colors.textMuted} />
             <Text style={styles.emptyTitle}>No Positions Currently Monitored</Text>
             <Text style={styles.emptySub}>
-              When bets are matched on MacBook365 exchange, the real cashout engine continuously tracks exchange risk and executes take-profit or stop-loss instantly.
+              When bets are matched on Fairplay exchange, the real cashout engine continuously tracks exchange risk and executes take-profit or stop-loss instantly.
             </Text>
           </View>
         ) : (

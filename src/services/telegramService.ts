@@ -132,7 +132,7 @@ class TelegramService {
     if (!this.config.enabled || !this.config.notifyOnSessionExpired) return;
 
     const text = 
-      `🚨 <b>CRITICAL: MACBOOK365 SESSION TERMINATED</b>\n\n` +
+      `🚨 <b>CRITICAL: FAIRPLAY SESSION TERMINATED</b>\n\n` +
       `⚠️ <b>Reason:</b> ${reason}\n\n` +
       `🔒 <i>Your account was opened in another browser or tab. Auto-trading has been PAUSED immediately to protect your funds.</i>\n\n` +
       `👉 <b>Action:</b> Re-login from the mobile app settings to resume trading.\n` +
@@ -219,7 +219,7 @@ class TelegramService {
   // 7. Test Notification
   async sendTestNotification(): Promise<{ success: boolean; error?: string }> {
     const text = 
-      `🔔 <b>MACBOOK365 AUTOTRADER - TEST ALERT</b>\n\n` +
+      `🔔 <b>FAIRPLAY AUTOTRADER - TEST ALERT</b>\n\n` +
       `✅ Your Telegram notifications are successfully connected!\n` +
       `📱 You will receive instant live alerts for:\n` +
       `• Auto-stake bets placed\n` +

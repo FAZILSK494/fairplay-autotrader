@@ -418,7 +418,7 @@ export const LiveMarketsScreen: React.FC<LiveMarketsProps> = ({
             <Ionicons name="cloud-offline-outline" size={48} color={Colors.textMuted} />
             <Text style={styles.emptyTitle}>No In-Play Matches Loaded</Text>
             <Text style={styles.emptySub}>
-              Connecting to MacBook365 live exchange catalog...
+              Connecting to Fairplay live exchange catalog...
             </Text>
             <TouchableOpacity style={styles.emptyLoadBtn} onPress={handleRefresh}>
               <Ionicons name="reload" size={16} color="#000" />

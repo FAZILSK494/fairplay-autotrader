@@ -124,8 +124,8 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
   const handleManualSyncSession = () => {
     if (!wallet.jwtToken) {
       Alert.alert(
-        'Log in on MacBook365 Below',
-        'Log in directly using the MacBook365 login button below. Your session will automatically bridge to Auto-Mode with 0 logouts!',
+        'Log in on Fairplay Below',
+        'Log in directly using the Fairplay login button below. Your session will automatically bridge to Auto-Mode with 0 logouts!',
         [{ text: 'OK' }]
       );
       return;
@@ -285,7 +285,7 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
               backgroundColor: '#000000',
             },
             allow: 'autoplay; camera; microphone; geolocation',
-            title: 'MacBook365 Live Portal',
+            title: 'Fairplay Live Portal',
           })}
         </View>
       </View>

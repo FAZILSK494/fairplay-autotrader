@@ -3,7 +3,7 @@ import { View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity, Switch
 import { Ionicons } from '@expo/vector-icons';
 import { Colors } from '../theme/colors';
 import { botEngine } from '../services/botEngine';
-import { fairplayApi as macbookApi } from '../services/fairplayApi';
+import { fairplayApi } from '../services/fairplayApi';
 import { telegramService } from '../services/telegramService';
 import { soundService } from '../services/soundService';
 import { storageService, defaultProRiskGuardsConfig } from '../services/storage';
@@ -151,7 +151,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
     setIsConnecting(true);
     setStatusMessage('Authenticating official demo session with api.king18.co...');
 
-    const res = await macbookApi.loginDemo();
+    const res = await fairplayApi.loginDemo();
     setIsConnecting(false);
 
     if (res.success && res.token) {
@@ -159,7 +159,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
       const demoUser = res.username || 'DemoUser';
 
       // Fetch live wallet balance
-      const balanceRes = await macbookApi.getBalance(aid, res.token);
+      const balanceRes = await fairplayApi.getBalance(aid, res.token);
       
       // If fresh demo account starts at ₹0, prefill ₹25,000 demo bankroll for testing
       const liveBal = balanceRes.balance > 0 ? balanceRes.balance : 25000;
@@ -188,14 +188,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
 
   const handleConnectWithCredentials = async () => {
     if (!username || !password) {
-      alert('Please enter your Fairplay username and password');
+      alert('Please enter your Fairplay mobile number / username and password');
       return;
     }
 
+    botEngine.dismissSessionExpired();
     setIsConnecting(true);
     setStatusMessage('Authenticating with Fairplay...');
 
-    const res = await macbookApi.login(username.trim(), password);
+    const res = await fairplayApi.login(username.trim(), password);
     setIsConnecting(false);
 
     const token = res.token || (typeof res.data === 'string' ? res.data : (res.data?.token || res.data?.jwt_token));
@@ -206,10 +207,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
       setStatusMessage('Syncing live wallet balance...');
 
       // Fetch real balance from Fairplay wallet
-      const balanceRes = await macbookApi.getBalance(aid, token);
+      const balanceRes = await fairplayApi.getBalance(aid, token);
 
       botEngine.updateWallet({
-        username: username.trim(),
+        username: res.memberCode || username.trim(),
         jwtToken: token,
         aid,
         isLoggedIn: true,
@@ -221,7 +222,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
         isSimulationMode: false,
       });
 
-      setStatusMessage(`Connected successfully! Welcome @${username.trim()}. Real balance: ₹${(balanceRes.balance || 0).toLocaleString('en-IN')}`);
+      setStatusMessage(`Connected successfully! Welcome @${res.memberCode || username.trim()}. Real balance: ₹${(balanceRes.balance || 0).toLocaleString('en-IN')}`);
     } else {
       setStatusMessage('Error: ' + (res.error || 'Authentication rejected by Fairplay'));
     }
@@ -349,15 +350,18 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
         </Text>
 
         <View style={styles.inputGroup}>
-          <Text style={styles.inputLabel}>USERNAME / MOBILE</Text>
+          <Text style={styles.inputLabel}>USERNAME / MOBILE NUMBER</Text>
           <TextInput
             style={styles.textInput}
             value={username}
             onChangeText={setUsername}
-            placeholder="e.g. player123"
+            placeholder="Mobile Number (e.g. 8885671943) or User ID"
             placeholderTextColor={Colors.textMuted}
             autoCapitalize="none"
           />
+          <Text style={{ color: Colors.textMuted, fontSize: 10, marginTop: 4 }}>
+            💡 Indian 10-digit mobile numbers are automatically formatted with country code (91_xxxxxxxxxx)
+          </Text>
         </View>
 
         <View style={styles.inputGroup}>
@@ -415,7 +419,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
           </Text>
         </View>
         <Text style={styles.sectionDesc}>
-          Receive instant real-time Telegram messages when auto-bets are executed, cashout executes (take-profit/stop-loss), or when your MacBook365 session logs out in another browser.
+          Receive instant real-time Telegram messages when auto-bets are executed, cashout executes (take-profit/stop-loss), or when your Fairplay session logs out in another browser.
         </Text>
 
         {/* Master Telegram Toggle */}

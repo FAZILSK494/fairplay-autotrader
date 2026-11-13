@@ -170,7 +170,7 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
             var origSessionSet = window.sessionStorage.setItem;
             window.sessionStorage.setItem = function(k, v) {
               origSessionSet.apply(this, arguments);
-              if (k === 'jwt_token' || k === 'token' || k === 'aid' || k === 'username') {
+              if (k === 'ROYAL_TOKEN' || k === 'jwt_token' || k === 'token' || k === 'aid' || k === 'username') {
                 scanForAuth();
               }
             };
@@ -181,7 +181,7 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
             var origLocalSet = window.localStorage.setItem;
             window.localStorage.setItem = function(k, v) {
               origLocalSet.apply(this, arguments);
-              if (k === 'jwt_token' || k === 'token' || k === 'aid' || k === 'username') {
+              if (k === 'ROYAL_TOKEN' || k === 'jwt_token' || k === 'token' || k === 'aid' || k === 'username') {
                 scanForAuth();
               }
             };
@@ -312,8 +312,8 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
   const handleManualSyncSession = () => {
     if (!wallet.jwtToken) {
       Alert.alert(
-        'Log in on MacBook365 Below',
-        'Log in directly using the MacBook365 login button below. Your session will automatically bridge to Auto-Mode with 0 logouts!',
+        'Log in on Fairplay Below',
+        'Log in directly using the Fairplay login button below. Your session will automatically bridge to Auto-Mode with 0 logouts!',
         [{ text: 'OK' }]
       );
       return;
@@ -498,7 +498,7 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
           renderLoading={() => (
             <View style={styles.loadingContainer}>
               <ActivityIndicator size="large" color={Colors.primary} />
-              <Text style={styles.loadingTitle}>Connecting to MacBook365 Live...</Text>
+              <Text style={styles.loadingTitle}>Connecting to Fairplay Live...</Text>
               <Text style={styles.loadingSubtitle}>Optimizing layout to maximize visible betting markets...</Text>
             </View>
           )}
@@ -506,7 +506,7 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
             <View style={styles.errorContainer}>
               <Ionicons name="cloud-offline-outline" size={48} color="#ef4444" />
               <Text style={styles.errorTitle}>Connection Error ({errorCode})</Text>
-              <Text style={styles.errorDesc}>{errorDesc || 'Unable to connect to macbook365.live'}</Text>
+              <Text style={styles.errorDesc}>{errorDesc || 'Unable to connect to fairplay1.ws'}</Text>
               <TouchableOpacity style={styles.retryBtn} onPress={handleReload}>
                 <Ionicons name="refresh" size={16} color="#ffffff" style={{ marginRight: 6 }} />
                 <Text style={styles.retryBtnText}>Retry Connection</Text>
