@@ -263,7 +263,7 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
         const runsVal = parseInt(targetRuns, 10) || selectedMarket.runsLine || 48;
         executedRuns = runsVal;
         runnerName = `${fancySide} (${runsVal} Runs)`;
-        runnerId = `fancy_${selectedMarket.marketId}_${fancySide}`;
+        runnerId = selectedRunner?.runnerId || `fancy_${selectedMarket.marketId}_${fancySide}`;
       }
 
       const tp = parseFloat(targetProfitPercent);
@@ -336,6 +336,9 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
         marketName: selectedMarket.marketName,
         marketType: 'FANCY',
         marketCategory: 'CRICKET_RUNS',
+        btype: selectedMarket.btype,
+        oddsType: selectedMarket.oddsType,
+        betDelay: selectedMarket.betDelay,
         runnerId: selectedRunner?.runnerId || `${selectedMarket.marketId}_runner`,
         runnerName: `${fancySide} (${runsVal} Runs)`,
         betType: fancySide === 'YES' ? 'BACK' : 'LAY',
@@ -388,6 +391,9 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
       marketName: selectedMarket.marketName,
       marketType: isBm ? 'BM' : (selectedMarket.marketType || 'MO'),
       marketCategory: strategyMode,
+      btype: selectedMarket.btype,
+      oddsType: selectedMarket.oddsType,
+      betDelay: selectedMarket.betDelay,
       runnerId: selectedRunner?.runnerId || `${selectedMarket.marketId}_runner`,
       runnerName: selectedRunner?.runnerName || selectedMarket.marketName,
       goalsLine: isGoals ? selectedRunner?.runnerName : undefined,

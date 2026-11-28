@@ -13,7 +13,7 @@ import {
   ProRiskGuardsConfig,
 } from '../types';
 import { storageService, defaultStealthConfig, defaultProRiskGuardsConfig } from './storage';
-import { fairplayApi as macbookApi, getSimulatedEvents, setSessionExpiredHandler, safeBase64Decode } from './fairplayApi';
+import { fairplayApi as macbookApi, getSimulatedEvents, setSessionExpiredHandler, safeBase64Decode, cleanJwtToken } from './fairplayApi';
 import { soundService } from './soundService';
 import { telegramService } from './telegramService';
 
@@ -120,7 +120,13 @@ class BotEngine {
 
   // Live Realtime Mode -> Auto-Mode Instant Token Bridge
   // Keeps BOTH modes synchronized with the same valid session so neither logs out!
-  async syncRealtimeSession(data: { jwtToken: string; aid?: string; username?: string; balance?: number }) {
+  async syncRealtimeSession(data: {
+    jwtToken: string;
+    aid?: string;
+    username?: string;
+    balance?: number;
+    fairplayProfile?: Record<string, any>;
+  }) {
     if (!data.jwtToken) return;
 
     let token = data.jwtToken.trim();
@@ -131,14 +137,36 @@ class BotEngine {
       token = token.slice(7).trim();
     }
 
+    // Reject demo, malformed, or already-expired JWTs from overwriting an active Auto-Mode session
+    const tokenParts = token.split('.');
+    if (!token || token.startsWith('FAIRPLAY_DEMO_') || tokenParts.length !== 3) {
+      return;
+    }
+    try {
+      const checkPayload = JSON.parse(safeBase64Decode(tokenParts[1].replace(/-/g, '+').replace(/_/g, '/')));
+      if (typeof checkPayload?.exp === 'number' && checkPayload.exp <= Math.floor(Date.now() / 1000)) {
+        console.log('[botEngine] Ignoring expired token from Realtime Mode');
+        return;
+      }
+    } catch {
+      return;
+    }
+
     // Avoid redundant re-sync if token is identical and already active
     if (this.wallet.jwtToken === token && this.wallet.isLoggedIn && !this.wallet.sessionExpired) {
+      let changed = false;
+      const nextWallet = { ...this.wallet };
       if (data.balance !== undefined && data.balance > 0 && this.wallet.balance !== data.balance) {
-        this.wallet = {
-          ...this.wallet,
-          balance: data.balance,
-          availableBalance: Math.max(0, data.balance - (this.wallet.exposure || 0)),
-        };
+        nextWallet.balance = data.balance;
+        nextWallet.availableBalance = Math.max(0, data.balance - (this.wallet.exposure || 0));
+        changed = true;
+      }
+      if (data.fairplayProfile && typeof data.fairplayProfile === 'object') {
+        nextWallet.fairplayProfile = { ...(this.wallet.fairplayProfile || {}), ...data.fairplayProfile };
+        changed = true;
+      }
+      if (changed) {
+        this.wallet = nextWallet;
         await storageService.saveWallet(this.wallet);
         this.notify();
       }
@@ -150,14 +178,11 @@ class BotEngine {
     let jwtBal = data.balance;
 
     try {
-      const parts = token.split('.');
-      if (parts.length >= 2) {
-        const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-        const decoded = JSON.parse(safeBase64Decode(b64));
-        if (!aid && (decoded.memberCode || decoded.aid || decoded.loginName)) aid = String(decoded.memberCode || decoded.aid || decoded.loginName);
-        if (!username && (decoded.loginName || decoded.username || decoded.sub)) username = String(decoded.loginName || decoded.username || decoded.sub);
-        if (jwtBal === undefined && decoded.balance !== undefined) jwtBal = Number(decoded.balance);
-      }
+      const b64 = tokenParts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const decoded = JSON.parse(safeBase64Decode(b64));
+      if (!aid && (decoded.memberCode || decoded.aid || decoded.loginName)) aid = String(decoded.memberCode || decoded.aid || decoded.loginName);
+      if (!username && (decoded.loginName || decoded.username || decoded.sub)) username = String(decoded.loginName || decoded.username || decoded.sub);
+      if (jwtBal === undefined && decoded.balance !== undefined) jwtBal = Number(decoded.balance);
     } catch (e) {
       console.warn('[botEngine] Could not decode synced JWT:', e);
     }
@@ -177,6 +202,10 @@ class BotEngine {
       balance: initialBal,
       availableBalance: Math.max(0, initialBal - (this.wallet.exposure || 0)),
       isLoggedIn: true,
+      isSimulationMode: false,
+      fairplayProfile: data.fairplayProfile
+        ? { ...(this.wallet.fairplayProfile || {}), ...data.fairplayProfile }
+        : this.wallet.fairplayProfile,
       sessionExpired: false,
       sessionExpiredReason: undefined,
       lastSessionCheck: Date.now(),
@@ -299,15 +328,15 @@ class BotEngine {
       if (livePositions.length === 0) return;
 
       // 1. Fetch live open orders from exchange
-      const ordersRes = await macbookApi.getOpenOrders(this.wallet.jwtToken);
+      const ordersRes = await macbookApi.getOpenOrders(this.wallet.jwtToken, undefined, undefined, this.wallet.aid);
       const openOrders = ordersRes.orders || [];
 
-      // 2. Query King18 risk-management API for each active event
+      // 2. Query Fairplay / King18 risk-management API for each active event
       const eventIds = Array.from(new Set(livePositions.map((p) => p.eventId)));
       let updatedAny = false;
 
       for (const eventId of eventIds) {
-        const riskRes = await macbookApi.getUserRisk(eventId, this.wallet.jwtToken);
+        const riskRes = await macbookApi.getUserRisk(eventId, this.wallet.jwtToken, this.wallet.aid);
         const exposureMap = riskRes.marketExposureMap || {};
 
         const evtPositions = livePositions.filter((p) => p.eventId === eventId);
@@ -341,7 +370,7 @@ class BotEngine {
 
           // If no userRisk exposure was returned, check if an open/unmatched order exists
           const hasOpenOrder = openOrders.some((o: any) => String(o.marketId) === String(pos.marketId));
-          if (!hasOpenOrder) {
+          if (!hasOpenOrder && ordersRes.success) {
             // No risk and no open orders found on exchange for this market
             if (!pos.noExchangeBetFound) {
               pos.noExchangeBetFound = true;
@@ -351,7 +380,7 @@ class BotEngine {
               pos.currentCashoutValue = 0;
               updatedAny = true;
             }
-          } else {
+          } else if (hasOpenOrder) {
             pos.exchangeStatus = 'UNMATCHED';
           }
         }
@@ -377,7 +406,21 @@ class BotEngine {
     try {
       const realEvents = await macbookApi.getLiveEvents('ALL', this.wallet.jwtToken);
       if (realEvents && realEvents.length > 0) {
-        this.events = realEvents;
+        const prevMap = new Map(this.events.map((e) => [e.eventId, e]));
+        this.events = realEvents.map((ev) => {
+          const prev = prevMap.get(ev.eventId);
+          if (prev?.markets && prev.markets.length > 1 && ev.markets) {
+            const freshMap = new Map(ev.markets.map((m) => [m.marketId, m]));
+            const mergedMarkets = prev.markets.map((m) => freshMap.get(m.marketId) || m);
+            for (const fm of ev.markets) {
+              if (!mergedMarkets.some((m) => m.marketId === fm.marketId)) {
+                mergedMarkets.unshift(fm);
+              }
+            }
+            return { ...ev, markets: mergedMarkets, scorecard: prev.scorecard || ev.scorecard };
+          }
+          return ev;
+        });
         this.notify();
       }
     } catch (e) {
@@ -390,17 +433,27 @@ class BotEngine {
     const activeRules = this.rules.filter((r) => r.enabled && r.status === 'WATCHING');
     if (activeRules.length === 0) return;
 
-    const targetEvents = new Map<string, string>(); // eventId -> sportId
+    const targetEvents = new Map<string, { sportId: string; eventName: string }>();
     for (const r of activeRules) {
-      targetEvents.set(r.eventId, r.sportId || '4');
+      targetEvents.set(r.eventId, { sportId: r.sportId || '4', eventName: r.eventName });
     }
 
     try {
-      for (const [eventId, sportId] of targetEvents.entries()) {
-        const freshMarkets = await macbookApi.getEventMarkets(eventId, sportId, this.wallet.jwtToken);
+      for (const [eventId, meta] of targetEvents.entries()) {
+        const freshMarkets = await macbookApi.getEventMarkets(eventId, meta.sportId, this.wallet.jwtToken);
+        if (!freshMarkets || freshMarkets.length === 0) continue;
         const existing = this.events.find((e) => e.eventId === eventId);
-        if (existing && freshMarkets && freshMarkets.length > 0) {
+        if (existing) {
           existing.markets = freshMarkets;
+        } else {
+          this.events.push({
+            eventId,
+            eventName: meta.eventName,
+            sportId: meta.sportId,
+            openDate: new Date().toISOString(),
+            inPlay: true,
+            markets: freshMarkets,
+          });
         }
       }
       this.notify();
@@ -546,8 +599,12 @@ class BotEngine {
 
   // Update wallet settings
   async updateWallet(partial: Partial<UserWallet>) {
-    this.wallet = { ...this.wallet, ...partial };
-    if (partial.isLoggedIn) {
+    const normalizedPartial = { ...partial };
+    if (typeof normalizedPartial.jwtToken === 'string') {
+      normalizedPartial.jwtToken = cleanJwtToken(normalizedPartial.jwtToken);
+    }
+    this.wallet = { ...this.wallet, ...normalizedPartial };
+    if (normalizedPartial.isLoggedIn) {
       this.isRunning = true;
       this.wallet.sessionExpired = false;
       this.wallet.sessionExpiredReason = undefined;
@@ -884,7 +941,7 @@ class BotEngine {
       if (!rule.isSimulated) {
         if (!this.wallet.isLoggedIn || !this.wallet.jwtToken || this.wallet.sessionExpired) {
           rule.status = 'FAILED';
-          rule.failureReason = 'Live Bet Aborted: You are not logged in to MacBook365 (or session expired from another browser).';
+          rule.failureReason = 'Live Bet Aborted: You are not logged in to Fairplay (or session expired from another browser).';
           await storageService.saveRules(this.rules);
           this.addLog({
             type: 'ERROR',
@@ -924,13 +981,21 @@ class BotEngine {
       // 2. Call Real API or simulate
       let placedBetId = 'sim_bet_' + Date.now();
       if (!rule.isSimulated && this.wallet.jwtToken) {
+        const evt = this.events.find((e) => e.eventId === rule.eventId);
+        const mkt = evt?.markets?.find((m) => m.marketId === rule.marketId);
+        const resolvedBetDelay = rule.betDelay ?? mkt?.betDelay ?? 0;
+
         const res = await macbookApi.placeBet({
+          aid: this.wallet.aid,
           sportId: rule.sportId,
           eventId: rule.eventId,
           eventName: rule.eventName,
           marketId: rule.marketId,
           marketName: rule.marketName,
           marketType: rule.marketType,
+          btype: rule.btype ?? mkt?.btype,
+          oddsType: rule.oddsType !== undefined ? rule.oddsType : mkt?.oddsType,
+          betDelay: resolvedBetDelay,
           outcomeId: rule.runnerId,
           outcomeDesc: rule.runnerName,
           betType: rule.betType,
@@ -938,6 +1003,10 @@ class BotEngine {
           runValue: executedRuns,
           amount: stake,
           token: this.wallet.jwtToken,
+          mcategory: rule.marketCategory,
+          targetRuns: rule.targetRuns,
+          runsCondition: rule.runsCondition,
+          fancySide: rule.fancySide,
         });
 
         // Verify exchange initial order submission
@@ -955,7 +1024,14 @@ class BotEngine {
           return; // DO NOT CREATE PHANTOM POSITION!
         }
 
-        placedBetId = res.data?.betId || res.data?.orderId || res.data?.id || `live_bet_${Date.now()}`;
+        placedBetId =
+          res.betId ||
+          res.data?.placed?.[0]?.betId ||
+          res.data?.result?.placed?.[0]?.betId ||
+          res.data?.betId ||
+          res.data?.orderId ||
+          res.data?.id ||
+          `live_bet_${Date.now()}`;
 
         // For Bookmaker (BM), bets are matched INSTANTLY (0-1s) by the house counter-party with NO in-play Betfair delay!
         if (rule.marketType !== 'BM') {
@@ -968,12 +1044,14 @@ class BotEngine {
 
           if (isTtlActive) {
             // Auto-Cancel TTL ENABLED:
-            const ttlSeconds = Math.max(6, rule.orderTtlSeconds || this.proGuards.defaultTtlSeconds || 8);
+            const ttlSeconds = Math.max(6, resolvedBetDelay + 3, rule.orderTtlSeconds || this.proGuards.defaultTtlSeconds || 8);
             const verifyRes = await macbookApi.verifyBetPlacement(
               this.wallet.jwtToken,
               ttlSeconds * 1000,
               rule.marketId,
-              rule.eventId
+              rule.eventId,
+              this.wallet.aid,
+              placedBetId
             );
 
             if (verifyRes.confirmed) {
@@ -984,12 +1062,17 @@ class BotEngine {
               let isActuallyMatched = false;
 
               try {
-                const openOrdersRes = await macbookApi.getOpenOrders(this.wallet.jwtToken, rule.eventId);
+                const openOrdersRes = await macbookApi.getOpenOrders(this.wallet.jwtToken, rule.eventId, rule.sportId, this.wallet.aid);
                 if (openOrdersRes.success && openOrdersRes.orders.length > 0) {
                   const mOrder = openOrdersRes.orders.find((o: any) => String(o.marketId) === String(rule.marketId));
                   if (mOrder) {
-                    realBetIdToCancel = String(mOrder.id || mOrder.betId || mOrder.orderId || placedBetId);
-                    if (mOrder.status === 'Matched' || mOrder.outcomeResult === 'Matched' || (mOrder.matchedSize > 0)) {
+                    realBetIdToCancel = String(mOrder.apolloBetId || mOrder.id || mOrder.betId || mOrder.orderId || placedBetId);
+                    if (
+                      mOrder.status === 'Matched' ||
+                      mOrder.outcomeResult === 'Matched' ||
+                      mOrder.orderGroup === 'matched' ||
+                      (mOrder.matchedSize > 0)
+                    ) {
                       isActuallyMatched = true;
                     }
                   }
@@ -1004,9 +1087,10 @@ class BotEngine {
               } else {
                 // Truly unmatched -> safely cancel with real betId
                 let cancelOk = false;
-                if (realBetIdToCancel && !realBetIdToCancel.startsWith('live_bet_')) {
+                if (realBetIdToCancel && !realBetIdToCancel.startsWith('live_bet_') && !realBetIdToCancel.startsWith('FP_')) {
                   const cancelRes = await macbookApi.cancelUnmatchedBet({
                     betId: String(realBetIdToCancel),
+                    aid: this.wallet.aid,
                     marketId: rule.marketId,
                     eventId: rule.eventId,
                     sportId: rule.sportId,
@@ -1018,7 +1102,7 @@ class BotEngine {
                 this.addLog({
                   type: 'ORDER_CANCELLED',
                   title: `⏱️ Order Auto-Cancelled (${ttlSeconds}s TTL): ${rule.runnerName}`,
-                  details: `Order #${realBetIdToCancel || 'N/A'} was unmatched after ${ttlSeconds}s TTL window. Sent /bs/cancel-sap-bet (${cancelOk ? 'SUCCESS' : 'EXECUTED'}).`,
+                  details: `Order #${realBetIdToCancel || 'N/A'} was unmatched after ${ttlSeconds}s TTL window. Sent DELETE /exchange/order (${cancelOk ? 'SUCCESS' : 'EXECUTED'}).`,
                   isSimulated: false,
                 });
 
@@ -1034,7 +1118,7 @@ class BotEngine {
                 });
 
                 rule.status = 'FAILED';
-                rule.failureReason = `Unmatched after ${ttlSeconds}s TTL — safely auto-cancelled via /bs/cancel-sap-bet.`;
+                rule.failureReason = `Unmatched after ${ttlSeconds}s TTL — safely auto-cancelled via /exchange/order.`;
                 await storageService.saveRules(this.rules);
                 this.notify();
                 return; // DO NOT CREATE PHANTOM POSITION!
@@ -1058,9 +1142,11 @@ class BotEngine {
             // Allow full in-play matching delay (up to 12s) without EVER auto-cancelling!
             const verifyRes = await macbookApi.verifyBetPlacement(
               this.wallet.jwtToken,
-              12000,
+              Math.max(12000, (resolvedBetDelay + 5) * 1000),
               rule.marketId,
-              rule.eventId
+              rule.eventId,
+              this.wallet.aid,
+              placedBetId
             );
 
             if (verifyRes.confirmed && verifyRes.betId) {
@@ -1076,11 +1162,11 @@ class BotEngine {
               // Order submitted and remains on exchange to be matched.
               // Check open orders to resolve the real bet ID:
               try {
-                const openOrdersRes = await macbookApi.getOpenOrders(this.wallet.jwtToken, rule.eventId);
+                const openOrdersRes = await macbookApi.getOpenOrders(this.wallet.jwtToken, rule.eventId, rule.sportId, this.wallet.aid);
                 if (openOrdersRes.success && openOrdersRes.orders.length > 0) {
                   const mOrder = openOrdersRes.orders.find((o: any) => String(o.marketId) === String(rule.marketId));
                   if (mOrder) {
-                    placedBetId = String(mOrder.id || mOrder.betId || mOrder.orderId || placedBetId);
+                    placedBetId = String(mOrder.apolloBetId || mOrder.id || mOrder.betId || mOrder.orderId || placedBetId);
                   }
                 }
               } catch {
@@ -1249,15 +1335,23 @@ class BotEngine {
 
     let placedBetId = 'instant_' + Date.now();
 
-    // 3. Place Real Bet on MacBook365 / King18 Exchange
+    // 3. Place Real Bet on Fairplay Exchange
     if (!this.wallet.isSimulationMode && this.wallet.jwtToken) {
+      const evt = this.events.find((e) => e.eventId === payload.eventId);
+      const mkt = evt?.markets?.find((m) => m.marketId === payload.marketId);
+      const resolvedBetDelay = mkt?.betDelay ?? 0;
+
       const res = await macbookApi.placeBet({
+        aid: this.wallet.aid,
         sportId: payload.sportId,
         eventId: payload.eventId,
         eventName: payload.eventName,
         marketId: payload.marketId,
         marketName: payload.marketName,
         marketType: resolvedMarketType,
+        btype: mkt?.btype,
+        oddsType: mkt?.oddsType,
+        betDelay: resolvedBetDelay,
         outcomeId: payload.runnerId,
         outcomeDesc: payload.runnerName,
         betType: payload.betType,
@@ -1265,6 +1359,7 @@ class BotEngine {
         runValue: executedRuns,
         amount: stake,
         token: this.wallet.jwtToken,
+        mcategory: payload.marketCategory,
       });
 
       if (!res.success) {
@@ -1280,16 +1375,25 @@ class BotEngine {
         };
       }
 
-      placedBetId = res.data?.betId || res.data?.orderId || res.data?.id || `live_bet_${Date.now()}`;
+      placedBetId =
+        res.betId ||
+        res.data?.placed?.[0]?.betId ||
+        res.data?.result?.placed?.[0]?.betId ||
+        res.data?.betId ||
+        res.data?.orderId ||
+        res.data?.id ||
+        `live_bet_${Date.now()}`;
       
       // Verify in-play matching on exchange for Match Odds / Fancy
       if (resolvedMarketType !== 'BM') {
         try {
           const verifyRes = await macbookApi.verifyBetPlacement(
             this.wallet.jwtToken,
-            6000,
+            Math.max(6000, (resolvedBetDelay + 3) * 1000),
             payload.marketId,
-            payload.eventId
+            payload.eventId,
+            this.wallet.aid,
+            placedBetId
           );
           if (verifyRes.confirmed && verifyRes.betId) {
             placedBetId = verifyRes.betId;
@@ -1660,22 +1764,29 @@ class BotEngine {
       const counterBetType = pos.betType === 'BACK' ? 'LAY' : 'BACK';
       const opposingOdds = Math.max(1.01, pos.currentOdds);
       const counterStake = Math.max(100, Math.round(liabilityToRecover / (pos.betType === 'BACK' ? 1 : (opposingOdds - 1))));
+      const evt = this.events.find((e) => e.eventId === pos.eventId);
+      const mkt = evt?.markets?.find((m) => m.marketId === pos.marketId);
 
       try {
         await macbookApi.placeBet({
-          sportId: '4',
+          aid: this.wallet.aid,
+          sportId: evt?.sportId || '4',
           seriesId: '1',
           eventId: pos.eventId,
           eventName: pos.eventName,
           marketId: pos.marketId,
           marketName: pos.marketName,
           marketType: pos.marketType || 'MO',
+          btype: mkt?.btype,
+          oddsType: mkt?.oddsType,
+          betDelay: mkt?.betDelay,
           outcomeId: pos.runnerId,
-          outcomeDesc: `Free-Bet Stake Recovery: ${pos.runnerName}`,
+          outcomeDesc: pos.runnerName,
           betType: counterBetType,
           oddValue: opposingOdds,
           amount: counterStake,
           token: this.wallet.jwtToken,
+          mcategory: pos.marketCategory,
         });
         await this.checkSessionAndBalance();
       } catch (e: any) {
@@ -1731,54 +1842,79 @@ class BotEngine {
     if (!pos.isSimulated && this.wallet.jwtToken) {
       let cashoutSuccess = false;
       let cashoutErrMsg = '';
+      const evt = this.events.find((e) => e.eventId === pos.eventId);
+      const mkt = evt?.markets?.find((m) => m.marketId === pos.marketId);
+      const resolvedSportId = evt?.sportId || '4';
 
       if (isZeroFeeHedge) {
         // Zero-Fee Manual Counter-Hedging:
-        // King18's /bs/cashout charges 3% fee on speed cash.
         // Placing an exact counter-bet (LAY for BACK, BACK for LAY) locks in the hedge
         // without the 3% exchange commission haircut!
         const placeRes = await macbookApi.placeBet({
-          sportId: '4',
+          aid: this.wallet.aid,
+          sportId: resolvedSportId,
           seriesId: '1',
           eventId: pos.eventId,
           eventName: pos.eventName,
           marketId: pos.marketId,
           marketName: pos.marketName,
           marketType: pos.marketType || 'MO',
+          btype: mkt?.btype,
+          oddsType: mkt?.oddsType,
+          betDelay: mkt?.betDelay,
           outcomeId: pos.runnerId,
-          outcomeDesc: `Zero-Fee Counter-Hedge: ${counterBetType} ${pos.runnerName}`,
+          outcomeDesc: pos.runnerName,
           betType: counterBetType,
           oddValue: counterOdds,
           amount: counterStake,
           token: this.wallet.jwtToken,
+          mcategory: pos.marketCategory,
         });
 
         if (placeRes.success) {
           cashoutSuccess = true;
           this.checkSessionAndBalance();
         } else {
-          // If exchange rejects counter bet, fall back to /bs/cashout
+          // If exchange rejects counter bet, fall back to /exchange/order/cashout
           const fallbackRes = await macbookApi.executeCashout({
-            sportId: '4',
+            aid: this.wallet.aid,
+            sportId: resolvedSportId,
             eventId: pos.eventId,
             marketId: pos.marketId,
             marketType: pos.marketType || 'MO',
+            btype: mkt?.btype,
+            oddsType: mkt?.oddsType,
+            betDelay: mkt?.betDelay,
+            runnerId: pos.runnerId,
+            runnerName: pos.runnerName,
+            betType: pos.betType,
+            stake: counterStake,
+            price: counterOdds,
             token: this.wallet.jwtToken,
           });
           cashoutSuccess = fallbackRes.success;
           cashoutErrMsg = fallbackRes.error || placeRes.error || 'Hedge rejected';
         }
       } else {
-        // Standard Speed Cashout via /bs/cashout
+        // Standard Speed Cashout via /exchange/order/cashout
         const res = await macbookApi.executeCashout({
-          sportId: '4',
+          aid: this.wallet.aid,
+          sportId: resolvedSportId,
           eventId: pos.eventId,
           marketId: pos.marketId,
           marketType: pos.marketType || 'MO',
+          btype: mkt?.btype,
+          oddsType: mkt?.oddsType,
+          betDelay: mkt?.betDelay,
+          runnerId: pos.runnerId,
+          runnerName: pos.runnerName,
+          betType: pos.betType,
+          stake: counterStake,
+          price: counterOdds,
           token: this.wallet.jwtToken,
         });
         cashoutSuccess = res.success;
-        cashoutErrMsg = res.error || 'MacBook365 cashout rejected';
+        cashoutErrMsg = res.error || 'Fairplay cashout rejected';
       }
 
       if (!cashoutSuccess) {

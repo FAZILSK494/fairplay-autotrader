@@ -9,6 +9,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { UserWallet, ActivePosition, AutoStakeRule } from '../types';
 import { botEngine } from '../services/botEngine';
+import { cleanJwtToken, isValidFairplayJwt } from '../services/fairplayApi';
 
 export interface RealtimeWebScreenProps {
   onSwitchMode: (mode: 'AUTO' | 'REALTIME') => void;
@@ -66,14 +67,15 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
     const interval = setInterval(() => {
       try {
         if (typeof window !== 'undefined') {
-          const t = (window.sessionStorage && (sessionStorage.getItem('jwt_token') || sessionStorage.getItem('token'))) ||
-                    (window.localStorage && (localStorage.getItem('jwt_token') || localStorage.getItem('token')));
-          const a = (window.sessionStorage && sessionStorage.getItem('aid')) ||
-                    (window.localStorage && localStorage.getItem('aid'));
-          const u = (window.sessionStorage && sessionStorage.getItem('username')) ||
-                    (window.localStorage && localStorage.getItem('username'));
+          const rawT = (window.localStorage && (localStorage.getItem('ROYAL_TOKEN') || localStorage.getItem('jwt_token') || localStorage.getItem('token'))) ||
+                       (window.sessionStorage && (sessionStorage.getItem('ROYAL_TOKEN') || sessionStorage.getItem('jwt_token') || sessionStorage.getItem('token')));
+          const t = cleanJwtToken(rawT || '');
+          const a = (window.localStorage && localStorage.getItem('aid')) ||
+                    (window.sessionStorage && localStorage.getItem('aid'));
+          const u = (window.localStorage && localStorage.getItem('username')) ||
+                    (window.sessionStorage && localStorage.getItem('username'));
 
-          if (t && t.length > 20 && t.indexOf('.') !== -1 && t !== wallet.jwtToken) {
+          if (isValidFairplayJwt(t) && t !== cleanJwtToken(wallet.jwtToken)) {
             botEngine.syncRealtimeSession({
               jwtToken: t,
               aid: a || undefined,
@@ -123,10 +125,13 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
   };
 
   const handleManualSyncSession = () => {
-    if (!wallet.jwtToken) {
+    const cleanToken = cleanJwtToken(wallet.jwtToken);
+    if (!wallet.isLoggedIn || wallet.isSimulationMode || !isValidFairplayJwt(cleanToken)) {
       Alert.alert(
-        'Log in on Fairplay Below',
-        'Log in directly using the Fairplay login button below. Your session will automatically bridge to Auto-Mode with 0 logouts!',
+        wallet.isSimulationMode ? 'Demo Mode Active' : 'Log in on Fairplay Below',
+        wallet.isSimulationMode
+          ? 'Demo tokens cannot authenticate the live Fairplay site. Log in with real Fairplay credentials in Profile Settings first.'
+          : 'Log in directly using the Fairplay login button below. Your session will automatically bridge to Auto-Mode with 0 logouts!',
         [{ text: 'OK' }]
       );
       return;
@@ -134,11 +139,14 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
 
     try {
       if (typeof window !== 'undefined') {
-        window.sessionStorage.setItem('jwt_token', wallet.jwtToken);
-        window.sessionStorage.setItem('token', wallet.jwtToken);
+        const tokenJson = JSON.stringify(cleanToken);
+        window.sessionStorage.setItem('ROYAL_TOKEN', tokenJson);
+        window.sessionStorage.setItem('jwt_token', cleanToken);
+        window.sessionStorage.setItem('token', cleanToken);
         if (wallet.aid) window.sessionStorage.setItem('aid', wallet.aid);
-        window.localStorage.setItem('jwt_token', wallet.jwtToken);
-        window.localStorage.setItem('token', wallet.jwtToken);
+        window.localStorage.setItem('ROYAL_TOKEN', tokenJson);
+        window.localStorage.setItem('jwt_token', cleanToken);
+        window.localStorage.setItem('token', cleanToken);
         if (wallet.aid) window.localStorage.setItem('aid', wallet.aid);
       }
       setSyncStatus('Synced!');

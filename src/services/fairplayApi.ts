@@ -291,6 +291,95 @@ axios.interceptors.response.use(
   }
 );
 
+export function cleanJwtToken(token?: string): string {
+  if (!token) return '';
+  let cleanToken = String(token).trim();
+  if (cleanToken.startsWith('"') && cleanToken.endsWith('"')) {
+    try {
+      cleanToken = JSON.parse(cleanToken);
+    } catch {}
+  }
+  if (cleanToken.startsWith('Bearer ')) {
+    cleanToken = cleanToken.slice(7).trim();
+  }
+  return cleanToken;
+}
+
+export function isValidFairplayJwt(token?: string): boolean {
+  const clean = cleanJwtToken(token);
+  if (!clean || clean.startsWith('FAIRPLAY_DEMO_')) return false;
+  if (clean.split('.').length !== 3) return false;
+  const decoded = decodeJwtPayload(clean);
+  if (!decoded || typeof decoded !== 'object') return false;
+  if (typeof decoded.exp === 'number' && decoded.exp <= Math.floor(Date.now() / 1000)) {
+    return false;
+  }
+  return true;
+}
+
+export function buildFairplayUserProfileDetails(
+  loginResult?: any,
+  token?: string,
+  aid?: string,
+  username?: string
+): Record<string, any> {
+  const result = loginResult && typeof loginResult === 'object' ? loginResult : {};
+  const existingProfile =
+    result.userProfile && typeof result.userProfile === 'object' ? result.userProfile : result;
+  const memberCode = resolveFairplayMemberCode(token, aid) || existingProfile.memberCode || '';
+  const clean = cleanJwtToken(token);
+  const decoded = clean ? decodeJwtPayload(clean) : null;
+  const loginName = existingProfile.loginName || decoded?.loginName || memberCode || '';
+  let fallbackUserName = existingProfile.userName || username || loginName || '';
+  if (fallbackUserName.includes('.')) fallbackUserName = fallbackUserName.split('.').pop() || fallbackUserName;
+  if (fallbackUserName.startsWith('91_')) fallbackUserName = fallbackUserName.slice(3);
+
+  return {
+    ...existingProfile,
+    ...(memberCode ? { memberCode } : {}),
+    ...(loginName ? { loginName } : {}),
+    ...(fallbackUserName ? { userName: fallbackUserName } : {}),
+    mobile_verified: existingProfile.mobile_verified ?? true,
+    ...(result.minWithdraw !== undefined ? { minWithdraw: result.minWithdraw } : {}),
+    ...(result.wa !== undefined ? { wa: result.wa } : {}),
+    ...(result.branchId !== undefined ? { branchId: result.branchId } : {}),
+    ...(result.branchName !== undefined ? { branchName: result.branchName } : {}),
+    ...(result.isBranchUser !== undefined ? { isBranchUser: result.isBranchUser } : {}),
+    ...(result.lastLoginTime !== undefined ? { lastLoginTime: result.lastLoginTime } : {}),
+    ...(result.isGAEnabled !== undefined ? { isGAEnabled: result.isGAEnabled } : {}),
+    ...(result.settings?.oneClickSettings !== undefined
+      ? { oneClickSettings: result.settings.oneClickSettings }
+      : {}),
+    ...(result.rulesApproved !== undefined ? { rulesApproved: result.rulesApproved } : {}),
+  };
+}
+
+export function resolveFairplayMemberCode(token?: string, aid?: string): string {
+  const cleanToken = cleanJwtToken(token);
+  const decoded = cleanToken ? decodeJwtPayload(cleanToken) : null;
+  if (decoded) {
+    if (decoded.memberCode) return String(decoded.memberCode).trim();
+    if (decoded.loginName) return String(decoded.loginName).trim();
+  }
+
+  const rawAid = (aid || '').trim();
+  if (rawAid) {
+    if (rawAid.includes('.') || rawAid.startsWith('b89.')) {
+      return rawAid;
+    }
+    const digits = rawAid.replace(/\D/g, '');
+    if (digits.length === 10) {
+      return `b89.91_${digits}`;
+    }
+    if (digits.length === 12 && digits.startsWith('91')) {
+      return `b89.91_${digits.slice(2)}`;
+    }
+    return rawAid;
+  }
+
+  return '';
+}
+
 function getStandardHeaders(token?: string) {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -299,17 +388,122 @@ function getStandardHeaders(token?: string) {
     'x-app-version': '4.0.19.2',
     'x-client': 'mobile',
   };
-  if (token) {
-    let cleanToken = token.trim();
-    if (cleanToken.startsWith('"') && cleanToken.endsWith('"')) {
-      try { cleanToken = JSON.parse(cleanToken); } catch {}
-    }
-    if (cleanToken.startsWith('Bearer ')) {
-      cleanToken = cleanToken.slice(7).trim();
-    }
+  const cleanToken = cleanJwtToken(token);
+  if (cleanToken) {
     headers['Authorization'] = cleanToken;
   }
   return headers;
+}
+
+function getOrderHeaders(token?: string, aid?: string): Record<string, string> {
+  const memberCode = resolveFairplayMemberCode(token, aid);
+  return {
+    ...getStandardHeaders(token),
+    ...(memberCode ? { 'x-user-id': memberCode } : {}),
+    'x-client-id': '451012928.1605029998',
+    'x-client-info': 'e883e9a15db99de2fdd0579c576a0693',
+    'x-log-timing': 'true',
+    'x-xid': '6b76ff17-70d2-b5fe-2373-08f62ee312af',
+  };
+}
+
+function resolveSelectionId(outcomeId: string, isRuns: boolean): number | string {
+  const raw = String(outcomeId ?? '').trim();
+  if (/^\d+$/.test(raw)) {
+    return Number(raw);
+  }
+  if (isRuns) {
+    if (raw.endsWith('_no') || raw.endsWith('_yes')) {
+      const prefix = raw.slice(0, raw.lastIndexOf('_'));
+      if (/^\d+$/.test(prefix)) return Number(prefix);
+    }
+    if (raw.startsWith('fancy_') || raw.endsWith('_runner')) {
+      return 1;
+    }
+  }
+  return raw;
+}
+
+export function extractFairplayOrderError(data: any, fallbackError?: any): string {
+  const pickStatusMsg = (statusArr: any): string | null => {
+    if (!Array.isArray(statusArr) || statusArr.length === 0) return null;
+    const first = statusArr[0];
+    if (typeof first === 'string' && first.trim()) return first.trim();
+    if (first && typeof first === 'object') {
+      if (typeof first.description === 'string' && first.description.trim()) return first.description.trim();
+      if (typeof first.message === 'string' && first.message.trim()) return first.message.trim();
+    }
+    return null;
+  };
+
+  if (typeof data === 'string' && data.trim()) {
+    return data.trim();
+  }
+
+  if (data && typeof data === 'object') {
+    const nestedDesc =
+      data?.error?.details?.error?.[0]?.[0]?.description ||
+      data?.error?.[0]?.[0]?.description ||
+      data?.details?.error?.[0]?.[0]?.description;
+    if (typeof nestedDesc === 'string' && nestedDesc.trim()) {
+      return nestedDesc.trim();
+    }
+
+    const statusMsg =
+      pickStatusMsg(data?.error?.message?.status) ||
+      pickStatusMsg(data?.message?.status);
+    if (statusMsg) {
+      return statusMsg;
+    }
+
+    const directCandidates = [
+      data?.error?.errorMessage,
+      data?.error?.details?.message,
+      data?.error?.details?.error,
+      data?.error?.message,
+      typeof data?.error === 'string' ? data.error : undefined,
+      typeof data?.message === 'string' ? data.message : undefined,
+      data?.errorMessage,
+    ];
+    for (const cand of directCandidates) {
+      if (typeof cand === 'string' && cand.trim()) {
+        return cand.trim();
+      }
+    }
+
+    const errCode = data?.error?.errorCode || data?.error?.code;
+    const statusCode = data?.status?.statusCode;
+    const statusDesc = data?.status?.statusDesc;
+    if (typeof statusDesc === 'string' && statusDesc.trim() && statusDesc.trim().toLowerCase() !== 'fail') {
+      return statusCode ? `${statusDesc.trim()} (${statusCode})` : statusDesc.trim();
+    }
+    if (typeof errCode === 'string' && errCode.trim()) {
+      return `Fairplay order error (${errCode.trim()})`;
+    }
+    if (typeof statusCode === 'string' && statusCode.trim() && statusCode !== '0') {
+      return `Fairplay rejected order (${statusCode.trim()})`;
+    }
+  }
+
+  if (fallbackError) {
+    if (fallbackError.response) {
+      const httpStatus = fallbackError.response.status;
+      return httpStatus
+        ? `Fairplay order service rejected request (HTTP ${httpStatus})`
+        : fallbackError.message || 'Fairplay order service rejected request';
+    }
+    if (fallbackError.code === 'ECONNABORTED' || String(fallbackError.message || '').toLowerCase().includes('timeout')) {
+      return 'Connection timed out reaching Fairplay order service';
+    }
+    if (String(fallbackError.message || '').includes('Network Error')) {
+      return 'Network error connecting to Fairplay order service';
+    }
+    if (typeof fallbackError.message === 'string' && fallbackError.message.trim()) {
+      return fallbackError.message.trim();
+    }
+  }
+
+  return 'Failed to connect to Fairplay order service';
 }
 
 export const fairplayApi = {
@@ -321,6 +515,7 @@ export const fairplayApi = {
     memberCode?: string;
     username?: string;
     balance?: number;
+    userProfileDetails?: Record<string, any>;
     error?: string;
   }> {
     const trimmed = rawUsername.trim();
@@ -360,12 +555,13 @@ export const fairplayApi = {
         }
 
         const resData = response.data;
-        const token =
+        const rawToken =
           response.headers?.['authorization'] ||
           response.headers?.['Authorization'] ||
           resData?.data?.token ||
           resData?.result?.token ||
           resData?.token;
+        const token = cleanJwtToken(rawToken);
 
         if ((resData?.success || token) && token) {
           let memberCode =
@@ -400,12 +596,21 @@ export const fairplayApi = {
             }
           }
 
+          const finalMemberCode = memberCode || userCandidate;
+          const userProfileDetails = buildFairplayUserProfileDetails(
+            resData?.result,
+            token,
+            finalMemberCode,
+            cleanUsername
+          );
+
           return {
             success: true,
             token,
-            memberCode: memberCode || userCandidate,
+            memberCode: finalMemberCode,
             username: cleanUsername,
             balance,
+            userProfileDetails,
             data: resData,
           };
         }
@@ -709,13 +914,23 @@ export const fairplayApi = {
 
         const marketsList: Market[] = [];
         if (mkt.id) {
+          const isBmMkt =
+            (mkt.mtype?.toUpperCase() === 'MATCH_ODDS_SB' &&
+              (String(mkt.id).endsWith('_SB') || mkt.name?.toUpperCase().includes('BOOKMAKER'))) ||
+            mkt.btype === 'BOOKMAKER';
           marketsList.push({
             marketId: String(mkt.id),
             marketName: mkt.name || 'Match Odds',
-            marketType: mkt.btype === 'BOOKMAKER' ? 'BM' : 'MO',
-            category: mkt.btype === 'BOOKMAKER' ? 'BOOKMAKER' : 'MATCH_ODDS',
+            marketType: isBmMkt ? 'BM' : 'MO',
+            category: isBmMkt ? 'BOOKMAKER' : 'MATCH_ODDS',
             status: mkt.status || 'OPEN',
             runners: runnersList,
+            btype: mkt.btype || 'ODDS',
+            mtype: mkt.mtype || (isBmMkt ? 'MATCH_ODDS_SB' : 'MATCH_ODDS'),
+            oddsType: mkt.oddsType !== undefined ? mkt.oddsType : null,
+            betDelay: typeof mkt.betDelay === 'number' ? mkt.betDelay : 0,
+            minStake: typeof mkt.minStake === 'number' ? mkt.minStake : undefined,
+            maxStake: typeof mkt.maxStake === 'number' ? mkt.maxStake : undefined,
           });
         }
 
@@ -749,7 +964,7 @@ export const fairplayApi = {
 
       const marketsData = response.data?.result || [];
       if (!Array.isArray(marketsData) || marketsData.length === 0) {
-        return getSimulatedMarkets(eventId);
+        return eventId.startsWith('sim_') ? getSimulatedMarkets(eventId) : [];
       }
 
       const result: Market[] = [];
@@ -757,9 +972,20 @@ export const fairplayApi = {
       for (const m of marketsData) {
         if (!m || !m.id) continue;
 
-        const isBm = m.name?.toUpperCase().includes('BOOKMAKER') || m.btype === 'BOOKMAKER' || m.mtype === 'MATCH_ODDS_SB';
-        const isRuns = m.btype === 'LINE' || m.btype === 'FANCY' || m.name?.toLowerCase().includes('over') || m.name?.toLowerCase().includes('runs');
-        const isGoals = sportId === '1' && (m.name?.toLowerCase().includes('goal') || m.name?.toLowerCase().includes('total'));
+        const mIdStr = String(m.id);
+        const isBm =
+          (m.mtype?.toUpperCase() === 'MATCH_ODDS_SB' &&
+            (mIdStr.endsWith('_SB') || m.name?.toUpperCase().includes('BOOKMAKER'))) ||
+          m.btype === 'BOOKMAKER';
+        const isRuns =
+          m.btype === 'LINE' ||
+          m.btype === 'FANCY' ||
+          m.mtype === 'INNINGS_RUNS' ||
+          mIdStr.endsWith('.FY');
+        const isGoals =
+          sportId === '1' &&
+          !isRuns &&
+          (m.name?.toLowerCase().includes('goal') || m.name?.toLowerCase().includes('total'));
 
         const category: MarketCategory = isRuns
           ? 'CRICKET_RUNS'
@@ -770,6 +996,7 @@ export const fairplayApi = {
           : 'MATCH_ODDS';
 
         const marketType: MarketType = isRuns ? 'FANCY' : isBm ? 'BM' : 'MO';
+        let marketRunsLine: number | undefined = undefined;
 
         const runners: Runner[] = [];
         if (m.consolidatedRunner) {
@@ -777,7 +1004,7 @@ export const fairplayApi = {
           if (Array.isArray(m.consolidatedRunner.back)) {
             m.consolidatedRunner.back.forEach((b: any, idx: number) => {
               if (!b || !b.runner) return;
-              const rId = String(b.runner.id || idx);
+              const rId = String(b.runner.id ?? idx);
               const rName = b.runner.name || ('Runner ' + (idx + 1));
               if (!runnerMap.has(rId)) {
                 runnerMap.set(rId, { runnerId: rId, runnerName: rName, back: [], lay: [], status: 'ACTIVE' });
@@ -790,7 +1017,7 @@ export const fairplayApi = {
           if (Array.isArray(m.consolidatedRunner.lay)) {
             m.consolidatedRunner.lay.forEach((l: any, idx: number) => {
               if (!l || !l.runner) return;
-              const rId = String(l.runner.id || idx);
+              const rId = String(l.runner.id ?? idx);
               const rName = l.runner.name || ('Runner ' + (idx + 1));
               if (!runnerMap.has(rId)) {
                 runnerMap.set(rId, { runnerId: rId, runnerName: rName, back: [], lay: [], status: 'ACTIVE' });
@@ -802,43 +1029,93 @@ export const fairplayApi = {
           }
           runners.push(...runnerMap.values());
         } else if (Array.isArray(m.runners)) {
-          for (const r of m.runners) {
-            const backs: RunnerOdds[] = Array.isArray(r.back)
-              ? r.back.filter((b: any) => b && b.price > 0).map((b: any) => ({ price: Number(b.price), size: Number(b.size || 0) }))
-              : [];
-            const lays: RunnerOdds[] = Array.isArray(r.lay)
-              ? r.lay.filter((l: any) => l && l.price > 0).map((l: any) => ({ price: Number(l.price), size: Number(l.size || 0) }))
-              : [];
+          if (isRuns && m.runners.length === 1) {
+            const r = m.runners[0];
+            const baseId = String(r.id ?? r.selectionId ?? 1);
+            const firstBack = Array.isArray(r.back) && r.back.length > 0 ? r.back[0] : null;
+            const firstLay = Array.isArray(r.lay) && r.lay.length > 0 ? r.lay[0] : null;
+            const yesLine = firstBack?.line != null ? Number(firstBack.line) : undefined;
+            const noLine = firstLay?.line != null ? Number(firstLay.line) : undefined;
+            const yesRate = firstBack?.price ? Number(firstBack.price) : 100;
+            const noRate = firstLay?.price ? Number(firstLay.price) : 100;
+            marketRunsLine = yesLine ?? noLine;
 
-            runners.push({
-              runnerId: String(r.id || r.selectionId),
-              runnerName: r.name || 'Runner',
-              back: backs,
-              lay: lays,
-              status: r.status || 'ACTIVE',
-              runsLine: r.back?.[0]?.line ?? r.lay?.[0]?.line,
-            });
+            if (marketRunsLine !== undefined) {
+              runners.push({
+                runnerId: `${baseId}_no`,
+                runnerName: `NO (${noLine ?? marketRunsLine})`,
+                fancySide: 'NO',
+                runsLine: noLine ?? marketRunsLine,
+                rate: noRate,
+                back: [],
+                lay: [{ price: noRate, size: Number(firstLay?.size || 25000) }],
+                status: r.status || m.status || 'ACTIVE',
+              });
+              runners.push({
+                runnerId: `${baseId}_yes`,
+                runnerName: `YES (${yesLine ?? marketRunsLine})`,
+                fancySide: 'YES',
+                runsLine: yesLine ?? marketRunsLine,
+                rate: yesRate,
+                back: [{ price: yesRate, size: Number(firstBack?.size || 25000) }],
+                lay: [],
+                status: r.status || m.status || 'ACTIVE',
+              });
+            }
+          }
+
+          if (runners.length === 0) {
+            for (const r of m.runners) {
+              const backs: RunnerOdds[] = Array.isArray(r.back)
+                ? r.back.filter((b: any) => b && b.price > 0).map((b: any) => ({ price: Number(b.price), size: Number(b.size || 0) }))
+                : [];
+              const lays: RunnerOdds[] = Array.isArray(r.lay)
+                ? r.lay.filter((l: any) => l && l.price > 0).map((l: any) => ({ price: Number(l.price), size: Number(l.size || 0) }))
+                : [];
+              const rLine = r.back?.[0]?.line ?? r.lay?.[0]?.line;
+              if (marketRunsLine === undefined && typeof rLine === 'number') {
+                marketRunsLine = rLine;
+              }
+
+              runners.push({
+                runnerId: String(r.id ?? r.selectionId),
+                runnerName: r.name || 'Runner',
+                back: backs,
+                lay: lays,
+                status: r.status || 'ACTIVE',
+                runsLine: rLine,
+              });
+            }
           }
         }
 
         result.push({
-          marketId: String(m.id),
+          marketId: mIdStr,
           marketName: m.name || (isBm ? 'Bookmaker' : 'Match Odds'),
           marketType,
           category,
           status: m.status || 'OPEN',
           runners,
+          runsLine: marketRunsLine,
+          btype: m.btype || (isRuns ? 'LINE' : 'ODDS'),
+          mtype: m.mtype,
+          oddsType: m.oddsType !== undefined ? m.oddsType : (isRuns ? 'HAAR_JEET' : null),
+          betDelay: typeof m.betDelay === 'number' ? m.betDelay : 0,
+          minStake: typeof m.minStake === 'number' ? m.minStake : undefined,
+          maxStake: typeof m.maxStake === 'number' ? m.maxStake : undefined,
         });
       }
 
-      return result.length > 0 ? result : getSimulatedMarkets(eventId);
+      if (result.length > 0) return result;
+      return eventId.startsWith('sim_') ? getSimulatedMarkets(eventId) : [];
     } catch {
-      return getSimulatedMarkets(eventId);
+      return eventId.startsWith('sim_') ? getSimulatedMarkets(eventId) : [];
     }
   },
 
   // 6. Place Bet (Live Exchange & Bookmaker Order)
   async placeBet(payload: {
+    aid?: string;
     sportId?: string;
     seriesId?: string;
     seriesName?: string;
@@ -847,6 +1124,9 @@ export const fairplayApi = {
     marketId: string;
     marketName?: string;
     marketType?: MarketType;
+    btype?: string;
+    oddsType?: string | null;
+    betDelay?: number;
     outcomeId: string;
     outcomeDesc?: string;
     betType: 'BACK' | 'LAY';
@@ -876,33 +1156,57 @@ export const fairplayApi = {
         };
       }
 
-      const isBm = payload.marketType === 'BM' || payload.mcategory === 'BOOKMAKER';
       const isRuns = payload.marketType === 'FANCY' || payload.mcategory === 'CRICKET_RUNS';
+      const resolvedSide = payload.betType === 'LAY' ? 1 : 0;
+      const resolvedBtype = payload.btype || (isRuns ? 'LINE' : 'ODDS');
+      const resolvedOddsType = payload.oddsType !== undefined
+        ? payload.oddsType
+        : (isRuns ? 'HAAR_JEET' : null);
+      const resolvedSelectionId = resolveSelectionId(payload.outcomeId, isRuns);
+      const resolvedLine = isRuns ? (payload.runValue ?? payload.targetRuns ?? null) : null;
+      const resolvedRunner = isRuns
+        ? (payload.marketName || payload.outcomeDesc || 'Runner')
+        : (payload.outcomeDesc || 'Runner');
+      const resolvedPrice = Number(Number(payload.oddValue).toPrecision(5));
 
       const orderItem = {
-        side: payload.betType,
-        price: payload.oddValue,
-        selectionId: payload.outcomeId,
-        btype: isBm ? 'BOOKMAKER' : isRuns ? 'LINE' : 'MATCH_ODDS',
-        oddsType: isBm ? 'BOOKMAKER' : 'ODDS',
-        eventTypeId: payload.sportId || '4',
-        marketId: payload.marketId,
-        totalSize: payload.amount,
+        side: resolvedSide,
+        price: resolvedPrice,
+        selectionId: resolvedSelectionId,
+        btype: resolvedBtype,
+        oddsType: resolvedOddsType,
+        eventTypeId: String(payload.sportId || '4'),
+        marketId: String(payload.marketId),
+        totalSize: Number(payload.amount),
         betSlipRef: 0,
-        fromOneClick: 1,
-        betDelay: 0,
-        line: payload.targetRuns ?? payload.runValue ?? null,
-        runner: payload.outcomeDesc || 'Runner',
+        fromOneClick: 0,
+        betDelay: typeof payload.betDelay === 'number' ? payload.betDelay : 0,
+        line: resolvedLine,
+        runner: resolvedRunner,
       };
 
       const response = await axios.post(`${FAIRPLAY_API_BASE}/exchange/order`, [orderItem], {
-        headers: getStandardHeaders(payload.token),
-        timeout: 10000,
+        headers: getOrderHeaders(payload.token, payload.aid),
+        timeout: 20000,
       });
 
       const resData = response.data;
       if (response.status === 200 && (resData?.success || resData?.data?.success)) {
-        const betId = resData?.data?.placed?.[0]?.betId || resData?.placed?.[0]?.betId || `FP_${Date.now()}`;
+        const placedItem =
+          resData?.placed?.[0] ||
+          resData?.result?.placed?.[0] ||
+          resData?.data?.placed?.[0] ||
+          (Array.isArray(resData?.result) ? resData.result[0] : undefined);
+        const betId = String(
+          placedItem?.betId ||
+          placedItem?.apolloBetId ||
+          placedItem?.orderId ||
+          placedItem?.id ||
+          resData?.result?.betId ||
+          resData?.data?.betId ||
+          resData?.betId ||
+          `FP_${Date.now()}`
+        );
         return {
           success: true,
           betId,
@@ -911,28 +1215,14 @@ export const fairplayApi = {
         };
       }
 
-      let errorMsg = resData?.error?.details?.error?.[0]?.[0]?.description
-        || resData?.error?.message
-        || resData?.message
-        || 'Fairplay bet placement rejected';
-      if (typeof errorMsg === 'object') errorMsg = JSON.stringify(errorMsg);
-
       return {
         success: false,
-        error: String(errorMsg),
+        error: extractFairplayOrderError(resData),
       };
     } catch (err: any) {
-      let msg = 'Failed to connect to Fairplay order service';
-      if (err.response?.data) {
-        if (typeof err.response.data === 'string') msg = err.response.data;
-        else if (err.response.data.message) msg = err.response.data.message;
-        else if (err.response.data.error) msg = err.response.data.error;
-      } else if (err.message) {
-        msg = err.message;
-      }
       return {
         success: false,
-        error: msg,
+        error: extractFairplayOrderError(err?.response?.data, err),
       };
     }
   },
@@ -942,7 +1232,9 @@ export const fairplayApi = {
     token: string,
     maxWaitMs: number = 8000,
     marketId?: string,
-    eventId?: string
+    eventId?: string,
+    aid?: string,
+    placedBetId?: string
   ): Promise<{
     confirmed: boolean;
     status: string;
@@ -965,15 +1257,26 @@ export const fairplayApi = {
 
     while (Date.now() - startTime < maxWaitMs) {
       try {
-        const openOrdersRes = await this.getOpenOrders(token, eventId);
+        const openOrdersRes = await this.getOpenOrders(token, eventId, undefined, aid);
         if (openOrdersRes.success && openOrdersRes.orders.length > 0) {
-          const match = marketId
-            ? openOrdersRes.orders.find((o: any) => String(o.marketId) === String(marketId))
-            : openOrdersRes.orders[0];
+          const match =
+            (placedBetId && !placedBetId.startsWith('FP_') && !placedBetId.startsWith('live_bet_')
+              ? openOrdersRes.orders.find(
+                  (o: any) =>
+                    String(o.apolloBetId || o.betId || o.id || o.orderId || '') === String(placedBetId)
+                )
+              : undefined) ||
+            (marketId
+              ? openOrdersRes.orders.find((o: any) => String(o.marketId) === String(marketId))
+              : openOrdersRes.orders[0]);
 
           if (match) {
-            const matchedId = String(match.id || match.betId || match.orderId || '');
-            const isMatched = match.status === 'Matched' || match.state === 'Matched' || (match.matchedSize > 0);
+            const matchedId = String(match.apolloBetId || match.id || match.betId || match.orderId || '');
+            const isMatched =
+              match.status === 'Matched' ||
+              match.state === 'Matched' ||
+              match.orderGroup === 'matched' ||
+              (match.matchedSize > 0);
             return {
               confirmed: true,
               status: 'SUCCESS',
@@ -999,6 +1302,7 @@ export const fairplayApi = {
   // 8. Cancel Unmatched Bet (TTL Auto-Cancel Guard)
   async cancelUnmatchedBet(payload: {
     betId: string;
+    aid?: string;
     marketId?: string;
     eventId?: string;
     sportId?: string;
@@ -1012,26 +1316,34 @@ export const fairplayApi = {
       }
 
       const response = await axios.delete(`${FAIRPLAY_API_BASE}/exchange/order/${payload.betId}`, {
-        headers: getStandardHeaders(payload.token),
+        headers: getOrderHeaders(payload.token, payload.aid),
         timeout: 8000,
       });
 
-      if (response.status === 200) {
-        return { success: true, message: 'Unmatched order safely cancelled.' };
+      const resData = response.data;
+      const cancelledArr = resData?.result?.result?.cancelled || resData?.result?.cancelled || resData?.cancelled;
+      if (response.status === 200 && (resData?.success || (Array.isArray(cancelledArr) && cancelledArr.length > 0))) {
+        return { success: true, message: 'Unmatched order safely cancelled.', data: resData };
       }
-      return { success: false, error: response.data?.message || 'Cancel rejected' };
+      return { success: false, error: extractFairplayOrderError(resData) };
     } catch (err: any) {
-      return { success: false, error: err.message };
+      return { success: false, error: extractFairplayOrderError(err?.response?.data, err) };
     }
   },
 
   // 9. Execute Auto-Cashout
   async executeCashout(payload: {
+    aid?: string;
     sportId?: string;
     eventId?: string;
     marketId: string;
     marketType?: string;
+    btype?: string;
+    oddsType?: string | null;
+    betDelay?: number;
     runnerId?: string;
+    runnerName?: string;
+    betType?: 'BACK' | 'LAY';
     stake?: number;
     price?: number;
     cashoutMethod?: 'SPEED_CASHOUT' | 'ZERO_FEE_HEDGE';
@@ -1042,10 +1354,11 @@ export const fairplayApi = {
         return { success: true, message: 'Simulated Fairplay cashout executed successfully.' };
       }
 
+      const headers = getOrderHeaders(payload.token, payload.aid);
       const cashoutRes = await axios.get(`${FAIRPLAY_API_BASE}/exchange/order/cashout`, {
         params: { marketId: payload.marketId },
-        headers: getStandardHeaders(payload.token),
-        timeout: 8000,
+        headers,
+        timeout: 15000,
       });
 
       if (cashoutRes.status === 200 && cashoutRes.data?.success) {
@@ -1054,38 +1367,39 @@ export const fairplayApi = {
 
       // Counter-hedge fallback
       if (payload.runnerId && payload.stake && payload.price) {
-        const hedgeOrder = {
-          side: 'LAY',
-          price: payload.price,
-          selectionId: payload.runnerId,
-          btype: 'MATCH_ODDS',
-          oddsType: 'ODDS',
+        const counterSide: 'BACK' | 'LAY' = payload.betType === 'LAY' ? 'BACK' : 'LAY';
+        const hedgeRes = await this.placeBet({
+          aid: payload.aid,
+          sportId: payload.sportId,
+          eventId: payload.eventId || '',
           marketId: payload.marketId,
-          totalSize: payload.stake,
-          betSlipRef: 0,
-          fromOneClick: 1,
-          betDelay: 0,
-        };
-
-        const hedgeRes = await axios.post(`${FAIRPLAY_API_BASE}/exchange/order`, [hedgeOrder], {
-          headers: getStandardHeaders(payload.token),
-          timeout: 8000,
+          marketType: (payload.marketType as MarketType) || 'MO',
+          btype: payload.btype,
+          oddsType: payload.oddsType,
+          betDelay: payload.betDelay,
+          outcomeId: payload.runnerId,
+          outcomeDesc: payload.runnerName || 'Runner',
+          betType: counterSide,
+          oddValue: payload.price,
+          amount: payload.stake,
+          token: payload.token,
         });
 
         return {
-          success: hedgeRes.status === 200,
-          message: 'Counter-hedge order executed on Fairplay.',
+          success: hedgeRes.success,
+          message: hedgeRes.success ? 'Counter-hedge order executed on Fairplay.' : undefined,
+          error: hedgeRes.error,
         };
       }
 
-      return { success: false, error: 'Cashout offer not available' };
+      return { success: false, error: extractFairplayOrderError(cashoutRes.data) };
     } catch (err: any) {
-      return { success: false, error: err.message };
+      return { success: false, error: extractFairplayOrderError(err?.response?.data, err) };
     }
   },
 
   // 10. Get Open Orders
-  async getOpenOrders(token: string, eventId?: string, sportId?: string): Promise<{
+  async getOpenOrders(token: string, eventId?: string, _sportId?: string, aid?: string): Promise<{
     success: boolean;
     orders: any[];
     totalOrders: number;
@@ -1095,27 +1409,116 @@ export const fairplayApi = {
         return { success: true, orders: [], totalOrders: 0 };
       }
 
-      const response = await axios.get(`${FAIRPLAY_API_BASE}/exchange/order`, {
-        headers: getStandardHeaders(token),
-        timeout: 8000,
-      });
+      const memberCode = resolveFairplayMemberCode(token, aid);
+      if (!memberCode) {
+        return { success: false, orders: [], totalOrders: 0 };
+      }
 
-      const orders = response.data?.result || response.data?.data || [];
+      const params: Record<string, any> = { orderStatus: 'open' };
+      if (eventId) params.eventId = eventId;
+
+      const response = await axios.get(
+        `${FAIRPLAY_API_BASE}/account/${encodeURIComponent(memberCode)}/order-list`,
+        {
+          params,
+          headers: getStandardHeaders(token),
+          timeout: 8000,
+        }
+      );
+
+      const resResult = response.data?.result ?? response.data?.data;
+      if (Array.isArray(resResult)) {
+        return {
+          success: true,
+          orders: resResult,
+          totalOrders: resResult.length,
+        };
+      }
+
+      const flattened: any[] = [];
+      if (resResult && typeof resResult === 'object') {
+        const groups: { key: 'matched' | 'unmatched'; status: string }[] = [
+          { key: 'matched', status: 'Matched' },
+          { key: 'unmatched', status: 'Open' },
+        ];
+        for (const { key, status } of groups) {
+          const groupObj = resResult[key];
+          if (!groupObj || typeof groupObj !== 'object') continue;
+          for (const evt of Object.values<any>(groupObj)) {
+            for (const mkt of evt?.markets || []) {
+              const mId = mkt?.marketId;
+              for (const selGroup of mkt?.selections || []) {
+                const items = Array.isArray(selGroup) ? selGroup : [selGroup];
+                for (const ord of items) {
+                  if (!ord || typeof ord !== 'object') continue;
+                  flattened.push({
+                    ...ord,
+                    marketId: ord.marketId || mId,
+                    betId: ord.apolloBetId || ord.betId || ord.id || ord.orderId,
+                    status,
+                    orderGroup: key,
+                    matchedSize: key === 'matched' ? Number(ord.size || ord.totalSize || 0) : 0,
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+
       return {
         success: true,
-        orders: Array.isArray(orders) ? orders : [],
-        totalOrders: Array.isArray(orders) ? orders.length : 0,
+        orders: flattened,
+        totalOrders: flattened.length,
       };
     } catch {
       return { success: false, orders: [], totalOrders: 0 };
     }
   },
 
-  async getUserRisk(eventId: string, token: string): Promise<{
+  async getUserRisk(eventId: string, token: string, aid?: string): Promise<{
     success: boolean;
-    marketExposureMap: Record<string, number>;
+    marketExposureMap: Record<string, any>;
   }> {
-    return { success: true, marketExposureMap: {} };
+    try {
+      if (!token || token.startsWith('FAIRPLAY_DEMO_')) {
+        return { success: true, marketExposureMap: {} };
+      }
+
+      const memberCode = resolveFairplayMemberCode(token, aid);
+      if (!memberCode) {
+        return { success: false, marketExposureMap: {} };
+      }
+
+      const response = await axios.get(
+        `${FAIRPLAY_API_BASE}/exposure/pnl/${encodeURIComponent(memberCode)}/event/${encodeURIComponent(eventId)}`,
+        {
+          headers: getStandardHeaders(token),
+          timeout: 8000,
+        }
+      );
+
+      const pnlBySelection = response.data?.result?.pnlBySelection;
+      const marketExposureMap: Record<string, { runnerId: string; userRisk: number }[]> = {};
+
+      if (pnlBySelection && typeof pnlBySelection === 'object') {
+        for (const [key, val] of Object.entries<any>(pnlBySelection)) {
+          const dashIdx = key.lastIndexOf('-');
+          if (dashIdx <= 0) continue;
+          const mId = key.slice(0, dashIdx);
+          const rId = key.slice(dashIdx + 1);
+          const pnl = Number(val?.pnl ?? 0);
+          if (!marketExposureMap[mId]) {
+            marketExposureMap[mId] = [];
+          }
+          marketExposureMap[mId].push({ runnerId: rId, userRisk: pnl });
+        }
+      }
+
+      return { success: true, marketExposureMap };
+    } catch {
+      return { success: false, marketExposureMap: {} };
+    }
   },
 
   async checkBetStatus(token: string): Promise<{

@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -12,6 +12,11 @@ import { Ionicons } from '@expo/vector-icons';
 import { Colors } from '../theme/colors';
 import { UserWallet, ActivePosition, AutoStakeRule } from '../types';
 import { botEngine } from '../services/botEngine';
+import {
+  buildFairplayUserProfileDetails,
+  cleanJwtToken,
+  isValidFairplayJwt,
+} from '../services/fairplayApi';
 
 export interface RealtimeWebScreenProps {
   onSwitchMode: (mode: 'AUTO' | 'REALTIME') => void;
@@ -51,47 +56,168 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
   const [zoomLevel, setZoomLevel] = useState<number>(85); // 85% default fits more markets nicely
   const [hideBanners, setHideBanners] = useState(true);   // Hide big promo ads by default so odds are visible
 
+  const normalizedToken = cleanJwtToken(wallet.jwtToken);
+  const canAutoSyncToken = Boolean(
+    wallet.isLoggedIn &&
+      !wallet.isSimulationMode &&
+      !wallet.sessionExpired &&
+      isValidFairplayJwt(normalizedToken)
+  );
+  const effectiveSeedToken = canAutoSyncToken ? normalizedToken : '';
+  const effectiveProfileDetails = effectiveSeedToken
+    ? buildFairplayUserProfileDetails(
+        wallet.fairplayProfile ? { userProfile: wallet.fairplayProfile } : undefined,
+        effectiveSeedToken,
+        wallet.aid,
+        wallet.username
+      )
+    : null;
+
+  const prevSyncTokenRef = useRef<string>(effectiveSeedToken);
+
+  // Build shared JS helper that persists Auto-Mode credentials into Fairplay's exact localStorage format
+  // fairplay1.ws reads JSON.parse(localStorage.getItem('ROYAL_TOKEN')) and localStorage.getItem('userProfileDetails')
+  const buildStorageSeedSnippet = (
+    token: string,
+    aid: string,
+    user: string,
+    profileDetails: Record<string, any> | null
+  ) => `
+    function __agSyncLocalSession(tkn, aidVal, userVal, profObj) {
+      if (!tkn || typeof tkn !== 'string' || tkn.split('.').length !== 3) {
+        return { changed: false, needsReload: false, prevClean: '' };
+      }
+      var tokenJson = JSON.stringify(tkn);
+      var prevRaw = null;
+      try {
+        prevRaw = window.localStorage ? localStorage.getItem('ROYAL_TOKEN') : null;
+      } catch(_) {}
+      var prevClean = prevRaw;
+      var prevWasValidJson = false;
+      if (prevClean && typeof prevClean === 'string') {
+        if (prevClean.charAt(0) === '"') {
+          try {
+            prevClean = JSON.parse(prevClean);
+            prevWasValidJson = (typeof prevClean === 'string');
+          } catch(_) {}
+        }
+        if (typeof prevClean === 'string' && prevClean.indexOf('Bearer ') === 0) {
+          prevClean = prevClean.slice(7).trim();
+        }
+      }
+      var changed = (prevRaw !== tokenJson);
+      var needsReload = (prevClean !== tkn || !prevWasValidJson);
+      try {
+        if (window.localStorage) {
+          localStorage.setItem('ROYAL_TOKEN', tokenJson);
+          localStorage.setItem('jwt_token', tkn);
+          localStorage.setItem('token', tkn);
+          if (aidVal) localStorage.setItem('aid', aidVal);
+          if (userVal) localStorage.setItem('username', userVal);
+          if (profObj && typeof profObj === 'object') {
+            var existingProfRaw = localStorage.getItem('userProfileDetails');
+            var mergedProfile = profObj;
+            if (existingProfRaw && existingProfRaw !== 'null' && existingProfRaw !== 'undefined') {
+              try {
+                var parsedProf = JSON.parse(existingProfRaw);
+                if (
+                  parsedProf &&
+                  typeof parsedProf === 'object' &&
+                  (!parsedProf.memberCode || !profObj.memberCode || parsedProf.memberCode === profObj.memberCode)
+                ) {
+                  mergedProfile = Object.assign({}, parsedProf, profObj);
+                }
+              } catch(_) {}
+            }
+            localStorage.setItem('userProfileDetails', JSON.stringify(mergedProfile));
+          }
+        }
+        if (window.sessionStorage) {
+          sessionStorage.setItem('ROYAL_TOKEN', tokenJson);
+          sessionStorage.setItem('jwt_token', tkn);
+          sessionStorage.setItem('token', tkn);
+          if (aidVal) sessionStorage.setItem('aid', aidVal);
+          if (userVal) sessionStorage.setItem('username', userVal);
+        }
+        // Clear any legacy non-JSON cookies from earlier app builds
+        document.cookie = 'ROYAL_TOKEN=; Max-Age=-99999999; path=/';
+        document.cookie = 'jwt_token=; Max-Age=-99999999; path=/';
+        document.cookie = 'token=; Max-Age=-99999999; path=/';
+      } catch(e) {}
+      return { changed: changed, needsReload: needsReload, prevClean: prevClean || '' };
+    }
+    var __agSeedRes = __agSyncLocalSession(${JSON.stringify(token)}, ${JSON.stringify(aid)}, ${JSON.stringify(user)}, ${JSON.stringify(profileDetails)});
+  `;
+
+  // Push Auto-Mode token into an already-mounted WebView if auth hydrates or changes on-the-fly
+  useEffect(() => {
+    const prev = prevSyncTokenRef.current;
+    prevSyncTokenRef.current = effectiveSeedToken;
+    if (!effectiveSeedToken || effectiveSeedToken === prev || !webViewRef.current) return;
+
+    const pushScript = `
+      (function() {
+        try {
+          ${buildStorageSeedSnippet(effectiveSeedToken, wallet.aid || '', wallet.username || '', effectiveProfileDetails)}
+          window.__agLastReportedToken = ${JSON.stringify(effectiveSeedToken)};
+          if (__agSeedRes && __agSeedRes.needsReload && window.sessionStorage && sessionStorage.getItem('__ag_reloaded_token') !== ${JSON.stringify(effectiveSeedToken)}) {
+            sessionStorage.setItem('__ag_reloaded_token', ${JSON.stringify(effectiveSeedToken)});
+            window.location.reload();
+          }
+        } catch(e) {}
+      })();
+      true;
+    `;
+    webViewRef.current.injectJavaScript(pushScript);
+    setSyncStatus('Synced!');
+    setTimeout(() => setSyncStatus(null), 3000);
+  }, [effectiveSeedToken, wallet.aid, wallet.username, effectiveProfileDetails]);
+
+  const getBeforeContentScript = () => {
+    return `
+      (function() {
+        try {
+          var existingToken = ${JSON.stringify(effectiveSeedToken)};
+          if (existingToken) {
+            ${buildStorageSeedSnippet(effectiveSeedToken, wallet.aid || '', wallet.username || '', effectiveProfileDetails)}
+            window.__agLastReportedToken = existingToken;
+            if (__agSeedRes && __agSeedRes.needsReload && document.readyState !== 'loading') {
+              if (window.sessionStorage && sessionStorage.getItem('__ag_reloaded_token') !== existingToken) {
+                sessionStorage.setItem('__ag_reloaded_token', existingToken);
+                window.location.reload();
+                return;
+              }
+            }
+          }
+        } catch(e) {}
+      })();
+      true;
+    `;
+  };
+
   // Build the client injection script:
-  // 1. Auth sync bridge (sessionStorage <-> Auto-Mode)
+  // 1. Auth sync bridge (Auto-Mode <-> Realtime localStorage JSON format)
   // 2. Banner suppression (removes giant carousel so odds start at top)
   // 3. Wide View & Zoom density scaling
   const getBridgeScript = () => {
     return `
       (function() {
         try {
-          var existingToken = ${JSON.stringify(wallet.jwtToken || '')};
-          var existingAid = ${JSON.stringify(wallet.aid || '')};
-          var existingUser = ${JSON.stringify(wallet.username || '')};
+          var existingToken = ${JSON.stringify(effectiveSeedToken)};
           var noBanners = ${hideBanners ? 'true' : 'false'};
           var isWide = ${isWideView ? 'true' : 'false'};
           var zoom = ${zoomLevel};
 
-          // 1. Pre-seed credentials from Auto-Mode if available
-          if (existingToken && existingToken.length > 20) {
-            try {
-              if (window.sessionStorage) {
-                if (!sessionStorage.getItem('ROYAL_TOKEN')) sessionStorage.setItem('ROYAL_TOKEN', existingToken);
-                if (!sessionStorage.getItem('jwt_token')) sessionStorage.setItem('jwt_token', existingToken);
-                if (!sessionStorage.getItem('token')) sessionStorage.setItem('token', existingToken);
-                if (existingAid && !sessionStorage.getItem('aid')) sessionStorage.setItem('aid', existingAid);
-                if (existingUser && !sessionStorage.getItem('username')) sessionStorage.setItem('username', existingUser);
-              }
-              if (window.localStorage) {
-                if (!localStorage.getItem('ROYAL_TOKEN')) localStorage.setItem('ROYAL_TOKEN', existingToken);
-                if (!localStorage.getItem('jwt_token')) localStorage.setItem('jwt_token', existingToken);
-                if (!localStorage.getItem('token')) localStorage.setItem('token', existingToken);
-                if (existingAid && !localStorage.getItem('aid')) localStorage.setItem('aid', existingAid);
-                if (existingUser && !localStorage.getItem('username')) localStorage.setItem('username', existingUser);
-              }
-              document.cookie = 'ROYAL_TOKEN=' + existingToken + '; path=/; max-age=86400';
-              document.cookie = 'jwt_token=' + existingToken + '; path=/; max-age=86400';
-              document.cookie = 'token=' + existingToken + '; path=/; max-age=86400';
-            } catch(e) {}
+          // 1. Ensure Auto-Mode credentials are seeded in Fairplay's exact JSON-stringified localStorage format
+          if (existingToken) {
+            ${buildStorageSeedSnippet(effectiveSeedToken, wallet.aid || '', wallet.username || '', effectiveProfileDetails)}
+            window.__agLastReportedToken = existingToken;
           }
 
           // 2. Layout & Banner optimizations
           function applyDisplayMods() {
             try {
+              if (!document.head || !document.body) return;
               // Hide promo banners to free up massive screen space for odds
               var bannerStyleId = '__antigravity_banner_style__';
               var existingStyle = document.getElementById(bannerStyleId);
@@ -127,22 +253,51 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
           }
 
           applyDisplayMods();
-          document.addEventListener('DOMContentLoaded', applyDisplayMods);
+          if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', applyDisplayMods);
+          }
           setTimeout(applyDisplayMods, 500);
           setTimeout(applyDisplayMods, 1500);
 
-          // 3. Auth Token Bridge
-          var lastReported = existingToken || '';
+          // If Android onPageStarted raced with Next.js hydration on first mount, reload once with ROYAL_TOKEN in place
+          if (existingToken) {
+            setTimeout(function() {
+              try {
+                var currentRoyal = window.localStorage ? localStorage.getItem('ROYAL_TOKEN') : null;
+                var loginBtn = document.getElementById('loginButton');
+                var accountBtn = document.getElementById('accountButton');
+                if (
+                  currentRoyal === JSON.stringify(existingToken) &&
+                  loginBtn &&
+                  !accountBtn &&
+                  window.sessionStorage &&
+                  sessionStorage.getItem('__ag_reloaded_token') !== existingToken
+                ) {
+                  sessionStorage.setItem('__ag_reloaded_token', existingToken);
+                  window.location.reload();
+                }
+              } catch(_) {}
+            }, 800);
+          }
 
-          function sendSyncToNative(token, aid, username, balance) {
-            if (!token || token.length < 20 || (token === lastReported && !balance)) return;
-            lastReported = token;
+          // 3. Auth Token Bridge (initialize hooks & intervals strictly once per page load)
+          if (window.__antigravityBridgeInitialized) return;
+          window.__antigravityBridgeInitialized = true;
+          if (typeof window.__agLastReportedToken !== 'string') {
+            window.__agLastReportedToken = existingToken || '';
+          }
+
+          function sendSyncToNative(token, aid, username, balance, profileObj) {
+            if (!token || token.split('.').length !== 3) return;
+            if (token === window.__agLastReportedToken && typeof balance !== 'number') return;
+            window.__agLastReportedToken = token;
             var payload = JSON.stringify({
               type: 'REALTIME_AUTH_SYNC',
               token: token,
               aid: aid || '',
               username: username || '',
-              balance: typeof balance === 'number' ? balance : undefined
+              balance: typeof balance === 'number' ? balance : undefined,
+              userProfileDetails: profileObj || undefined
             });
             try {
               if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
@@ -151,31 +306,46 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
             } catch(e) {}
           }
 
+          function unwrapToken(raw) {
+            var t = raw;
+            if (!t || typeof t !== 'string' || t === 'null' || t === 'undefined') return '';
+            if (t.charAt(0) === '"') {
+              try { t = JSON.parse(t); } catch(_) {}
+            }
+            if (!t || typeof t !== 'string') return '';
+            if (t.indexOf('Bearer ') === 0) t = t.slice(7).trim();
+            if (t.indexOf('FAIRPLAY_DEMO_') === 0 || t.split('.').length !== 3) return '';
+            try {
+              var b64 = t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+              var payload = JSON.parse(atob(b64));
+              if (payload && typeof payload.exp === 'number' && payload.exp <= Math.floor(Date.now() / 1000)) {
+                return '';
+              }
+            } catch(_) {
+              return '';
+            }
+            return t;
+          }
+
           function scanForAuth() {
             try {
-              var rawT = (window.sessionStorage && (sessionStorage.getItem('ROYAL_TOKEN') || sessionStorage.getItem('jwt_token') || sessionStorage.getItem('token'))) ||
-                         (window.localStorage && (localStorage.getItem('ROYAL_TOKEN') || localStorage.getItem('jwt_token') || localStorage.getItem('token')));
-              var t = rawT;
-              if (t && typeof t === 'string') {
-                if (t.startsWith('"') && t.endsWith('"')) {
-                  try { t = JSON.parse(t); } catch(_) {}
-                }
-                if (t.startsWith('Bearer ')) {
-                  t = t.slice(7).trim();
-                }
-              }
+              var rawT = (window.localStorage && (localStorage.getItem('ROYAL_TOKEN') || localStorage.getItem('jwt_token') || localStorage.getItem('token'))) ||
+                         (window.sessionStorage && (sessionStorage.getItem('ROYAL_TOKEN') || sessionStorage.getItem('jwt_token') || sessionStorage.getItem('token')));
+              var t = unwrapToken(rawT);
 
-              var a = (window.sessionStorage && sessionStorage.getItem('aid')) ||
-                      (window.localStorage && localStorage.getItem('aid')) || '';
-              var u = (window.sessionStorage && sessionStorage.getItem('username')) ||
-                      (window.localStorage && localStorage.getItem('username')) || '';
+              var a = (window.localStorage && localStorage.getItem('aid')) ||
+                      (window.sessionStorage && sessionStorage.getItem('aid')) || '';
+              var u = (window.localStorage && localStorage.getItem('username')) ||
+                      (window.sessionStorage && sessionStorage.getItem('username')) || '';
               var bal = undefined;
+              var parsedProfile = undefined;
 
               try {
-                var upd = localStorage.getItem('userProfileDetails');
-                if (upd) {
+                var upd = window.localStorage ? localStorage.getItem('userProfileDetails') : null;
+                if (upd && upd !== 'null' && upd !== 'undefined') {
                   var p = JSON.parse(upd);
-                  if (p) {
+                  if (p && typeof p === 'object') {
+                    parsedProfile = p;
                     if (p.memberCode) a = p.memberCode;
                     if (p.balance !== undefined) bal = Number(p.balance);
                     else if (p.mainBalance !== undefined) bal = Number(p.mainBalance);
@@ -191,8 +361,8 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
                 }
               } catch(_) {}
 
-              if (t && t.length > 20) {
-                sendSyncToNative(t, a, u, bal);
+              if (t) {
+                sendSyncToNative(t, a, u, bal, parsedProfile);
               }
             } catch(e) {}
           }
@@ -228,9 +398,12 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
                 var url = args[0];
                 var urlStr = typeof url === 'string' ? url : ((url && url.url) || '');
                 var promise = origFetch.apply(this, args);
-                if (urlStr && (urlStr.indexOf('/balance') !== -1 || urlStr.indexOf('/account/') !== -1 || urlStr.indexOf('/wallet/') !== -1)) {
+                if (urlStr && (urlStr.indexOf('/balance') !== -1 || urlStr.indexOf('/account/') !== -1 || urlStr.indexOf('/wallet/') !== -1 || urlStr.indexOf('/auth/') !== -1)) {
                   promise.then(function(res) {
                     try {
+                      if (urlStr.indexOf('/auth/') !== -1) {
+                        setTimeout(scanForAuth, 250);
+                      }
                       var clone = res.clone();
                       clone.json().then(function(data) {
                         try {
@@ -252,19 +425,16 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
                             }
 
                             if (capturedBal !== undefined && !isNaN(capturedBal)) {
-                              var t = (window.sessionStorage && (sessionStorage.getItem('ROYAL_TOKEN') || sessionStorage.getItem('jwt_token'))) ||
-                                      (window.localStorage && (localStorage.getItem('ROYAL_TOKEN') || localStorage.getItem('jwt_token')));
+                              var rawT = (window.localStorage && (localStorage.getItem('ROYAL_TOKEN') || localStorage.getItem('jwt_token'))) ||
+                                         (window.sessionStorage && (sessionStorage.getItem('ROYAL_TOKEN') || sessionStorage.getItem('jwt_token')));
+                              var t = unwrapToken(rawT);
+                              var a = (window.localStorage && localStorage.getItem('aid')) ||
+                                      (window.sessionStorage && sessionStorage.getItem('aid')) || '';
+                              var u = (window.localStorage && localStorage.getItem('username')) ||
+                                      (window.sessionStorage && sessionStorage.getItem('username')) || '';
                               if (t) {
-                                if (t.startsWith('"') && t.endsWith('"')) {
-                                  try { t = JSON.parse(t); } catch(_) {}
-                                }
-                                if (t.startsWith('Bearer ')) t = t.slice(7).trim();
+                                sendSyncToNative(t, a, u, capturedBal);
                               }
-                              var a = (window.sessionStorage && sessionStorage.getItem('aid')) ||
-                                      (window.localStorage && localStorage.getItem('aid')) || '';
-                              var u = (window.sessionStorage && sessionStorage.getItem('username')) ||
-                                      (window.localStorage && localStorage.getItem('username')) || '';
-                              sendSyncToNative(t, a, u, capturedBal);
                             }
                           }
                         } catch(_) {}
@@ -382,6 +552,7 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
           aid: parsed.aid,
           username: parsed.username,
           balance: parsed.balance,
+          fairplayProfile: parsed.userProfileDetails,
         });
         setSyncStatus('Synced!');
         setTimeout(() => setSyncStatus(null), 3000);
@@ -401,27 +572,32 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
   };
 
   const handleManualSyncSession = () => {
-    if (!wallet.jwtToken) {
+    if (!effectiveSeedToken) {
       Alert.alert(
-        'Log in on Fairplay Below',
-        'Log in directly using the Fairplay login button below. Your session will automatically bridge to Auto-Mode with 0 logouts!',
+        wallet.isSimulationMode ? 'Demo Mode Active' : 'Log in on Fairplay Below',
+        wallet.isSimulationMode
+          ? '1-Tap Demo Simulator tokens cannot authenticate the live fairplay1.ws site. Log in with real credentials in Profile Settings to auto-login in Realtime Mode.'
+          : 'Log in directly using the Fairplay login button below. Your session will automatically bridge to Auto-Mode with 0 logouts!',
         [{ text: 'OK' }]
       );
       return;
     }
 
     if (webViewRef.current) {
-      webViewRef.current.injectJavaScript(getBridgeScript());
+      const manualSyncJs = `
+        (function() {
+          try {
+            ${buildStorageSeedSnippet(effectiveSeedToken, wallet.aid || '', wallet.username || '', effectiveProfileDetails)}
+            window.__agLastReportedToken = ${JSON.stringify(effectiveSeedToken)};
+            if (window.sessionStorage) sessionStorage.removeItem('__ag_reloaded_token');
+            window.location.reload();
+          } catch(e) {}
+        })();
+        true;
+      `;
+      webViewRef.current.injectJavaScript(manualSyncJs);
       setSyncStatus('Synced!');
       setTimeout(() => setSyncStatus(null), 3000);
-      Alert.alert(
-        'Session Synchronized',
-        `Active credentials for @${wallet.username || 'User'} synchronized. Both modes share the active session!`,
-        [
-          { text: 'Reload Page', onPress: () => webViewRef.current?.reload() },
-          { text: 'Done', style: 'cancel' },
-        ]
-      );
     }
   };
 
@@ -579,7 +755,7 @@ export const RealtimeWebScreen: React.FC<RealtimeWebScreenProps> = ({
           scalesPageToFit={true}
           useWideViewPort={isWideView}
           userAgent={isWideView ? DESKTOP_USER_AGENT : MOBILE_USER_AGENT}
-          injectedJavaScriptBeforeContentLoaded={getBridgeScript()}
+          injectedJavaScriptBeforeContentLoaded={getBeforeContentScript()}
           injectedJavaScript={getBridgeScript()}
           onMessage={handleWebViewMessage}
           onNavigationStateChange={(navState: any) => {

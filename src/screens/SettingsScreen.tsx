@@ -3,7 +3,7 @@ import { View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity, Switch
 import { Ionicons } from '@expo/vector-icons';
 import { Colors } from '../theme/colors';
 import { botEngine } from '../services/botEngine';
-import { fairplayApi, safeBase64Decode, decodeJwtPayload } from '../services/fairplayApi';
+import { fairplayApi, safeBase64Decode, decodeJwtPayload, cleanJwtToken, buildFairplayUserProfileDetails } from '../services/fairplayApi';
 import { telegramService } from '../services/telegramService';
 import { soundService } from '../services/soundService';
 import { storageService, defaultProRiskGuardsConfig } from '../services/storage';
@@ -236,7 +236,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
       const res = await fairplayApi.login(cleanUser, cleanPass);
       setIsConnecting(false);
 
-      const token = res.token || (typeof res.data === 'string' ? res.data : (res.data?.token || res.data?.jwt_token));
+      const rawToken = res.token || (typeof res.data === 'string' ? res.data : (res.data?.token || res.data?.jwt_token));
+      const token = cleanJwtToken(rawToken);
 
       if (res.success && token) {
         let aid = res.memberCode || ('user_' + cleanUser);
@@ -273,6 +274,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
           username: cleanUserDisplay,
           jwtToken: token,
           aid,
+          fairplayProfile: res.userProfileDetails || buildFairplayUserProfileDetails(res.data?.result, token, aid, cleanUserDisplay),
           isLoggedIn: true,
           sessionExpired: false,
           sessionExpiredReason: undefined,
@@ -281,6 +283,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
           exposure: realExp,
           isSimulationMode: false,
         });
+        setJwtToken(token);
 
         botEngine.fetchRealLiveEvents();
 
@@ -374,6 +377,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ wallet }) => {
       jwtToken: token,
       aid,
       username: extractedUser || wallet.username,
+      fairplayProfile: buildFairplayUserProfileDetails(undefined, token, aid, extractedUser || wallet.username),
       balance: finalBal,
       availableBalance: finalAvail,
       exposure: balanceRes.exposure || 0,

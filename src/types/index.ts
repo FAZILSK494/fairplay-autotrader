@@ -37,6 +37,10 @@ export interface Market {
   runsLine?: number;        // For Cricket Runs: current live line e.g. 48
   minStake?: number;
   maxStake?: number;
+  btype?: string;           // Fairplay API betting type e.g. 'ODDS', 'LINE'
+  mtype?: string;           // Fairplay API market type e.g. 'MATCH_ODDS', 'MATCH_ODDS_SB', 'INNINGS_RUNS'
+  oddsType?: string | null; // Fairplay API oddsType e.g. null, 'HAAR_JEET'
+  betDelay?: number;        // Fairplay API betDelay in seconds e.g. 0, 3, 5
 }
 
 export interface EventScorecardData {
@@ -78,6 +82,9 @@ export interface AutoStakeRule {
   marketName: string;
   marketType: MarketType;
   marketCategory?: MarketCategory;
+  btype?: string;
+  oddsType?: string | null;
+  betDelay?: number;
   runnerId: string;
   runnerName: string;
   betType: BetType;
@@ -131,6 +138,9 @@ export interface ActivePosition {
   marketName: string;
   marketType: MarketType;
   marketCategory?: MarketCategory;
+  btype?: string;
+  oddsType?: string | null;
+  betDelay?: number;
   runnerId: string;
   runnerName: string;
   betType: BetType;
@@ -190,6 +200,7 @@ export interface UserWallet {
   jwtToken: string;
   isLoggedIn: boolean;
   isSimulationMode: boolean;
+  fairplayProfile?: Record<string, any>;
   sessionExpired?: boolean;
   sessionExpiredReason?: string;
   lastSessionCheck?: number;
