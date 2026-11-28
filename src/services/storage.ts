@@ -48,7 +48,7 @@ export const defaultSoundConfig: SoundConfig = {
 export const defaultProRiskGuardsConfig: ProRiskGuardsConfig = {
   orderTtlEnabled: true,
   defaultTtlSeconds: 6,
-  slippageToleranceEnabled: true,
+  slippageToleranceEnabled: false,
   defaultSlippageTicks: 3,
 };
 

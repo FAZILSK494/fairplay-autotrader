@@ -30,7 +30,9 @@ export const EditRuleModal: React.FC<EditRuleModalProps> = ({
   // State
   const [triggerOdds, setTriggerOdds] = useState<string>(String(rule?.triggerOdds || 2.0));
   const [conditionOperator, setConditionOperator] = useState<ConditionOperator>(rule?.conditionOperator || '>=');
-  const [targetRuns, setTargetRuns] = useState<string>(String(rule?.targetRuns || 48));
+  const [targetRuns, setTargetRuns] = useState<string>(
+    typeof rule?.targetRuns === 'number' ? String(rule.targetRuns) : ''
+  );
   const [runsCondition, setRunsCondition] = useState<'<=' | '>=' | '=='>(rule?.runsCondition || '<=');
   const [stakeAmount, setStakeAmount] = useState<string>(String(rule?.stakeAmount || 1000));
 
@@ -47,14 +49,14 @@ export const EditRuleModal: React.FC<EditRuleModalProps> = ({
   // Pro Risk Guards
   const [orderTtlEnabled, setOrderTtlEnabled] = useState<boolean>(rule?.orderTtlEnabled ?? true);
   const [orderTtlSeconds, setOrderTtlSeconds] = useState<number>(rule?.orderTtlSeconds || 6);
-  const [slippageToleranceEnabled, setSlippageToleranceEnabled] = useState<boolean>(rule?.slippageToleranceEnabled ?? true);
+  const [slippageToleranceEnabled, setSlippageToleranceEnabled] = useState<boolean>(rule?.slippageToleranceEnabled ?? false);
   const [maxSlippageTicks, setMaxSlippageTicks] = useState<number>(rule?.maxSlippageTicks ?? 3);
 
   useEffect(() => {
     if (rule) {
       setTriggerOdds(String(rule.triggerOdds || 2.0));
       setConditionOperator(rule.conditionOperator || '>=');
-      setTargetRuns(String(rule.targetRuns || 48));
+      setTargetRuns(typeof rule.targetRuns === 'number' ? String(rule.targetRuns) : '');
       setRunsCondition(rule.runsCondition || '<=');
       setStakeAmount(String(rule.stakeAmount || 1000));
       setTakeProfitEnabled(rule.takeProfitEnabled ?? (rule.targetProfitPercent !== undefined && rule.targetProfitPercent !== null));
@@ -65,7 +67,7 @@ export const EditRuleModal: React.FC<EditRuleModalProps> = ({
       setCashoutMethod(rule.cashoutMethod || 'SPEED_CASHOUT');
       setOrderTtlEnabled(rule.orderTtlEnabled ?? true);
       setOrderTtlSeconds(rule.orderTtlSeconds || 6);
-      setSlippageToleranceEnabled(rule.slippageToleranceEnabled ?? true);
+      setSlippageToleranceEnabled(rule.slippageToleranceEnabled ?? false);
       setMaxSlippageTicks(rule.maxSlippageTicks ?? 3);
     }
   }, [rule]);
@@ -94,7 +96,8 @@ export const EditRuleModal: React.FC<EditRuleModalProps> = ({
   };
 
   const handleAdjustRuns = (delta: number) => {
-    const cur = parseInt(targetRuns, 10) || 48;
+    const parsed = parseInt(targetRuns, 10);
+    const cur = !isNaN(parsed) ? parsed : (rule.targetRuns ?? 0);
     setTargetRuns(String(Math.max(1, cur + delta)));
   };
 
@@ -263,7 +266,7 @@ export const EditRuleModal: React.FC<EditRuleModalProps> = ({
                       value={targetRuns}
                       onChangeText={setTargetRuns}
                       keyboardType="numeric"
-                      placeholder="48"
+                      placeholder="--"
                       placeholderTextColor="#7a6d63"
                     />
                     <TouchableOpacity style={styles.stepBtn} onPress={() => handleAdjustRuns(1)}>

@@ -43,7 +43,15 @@ export const QuickStakeModal: React.FC<QuickStakeModalProps> = ({
   onViewPositions,
 }) => {
   const isRuns = target?.marketCategory === 'CRICKET_RUNS';
-  const initialRuns = target?.runsLine || target?.market?.runsLine || 48;
+  const liveRunnerRuns =
+    typeof target?.runsLine === 'number' && !isNaN(target.runsLine)
+      ? target.runsLine
+      : typeof target?.runner?.runsLine === 'number' && !isNaN(target.runner.runsLine)
+        ? target.runner.runsLine
+        : typeof target?.market?.runsLine === 'number' && !isNaN(target.market.runsLine)
+          ? target.market.runsLine
+          : undefined;
+  const initialRuns = liveRunnerRuns;
   const initialOdds = target?.price ? target.price.toFixed(2) : '1.95';
 
   // Mode: Instant Bet at Current Odds vs Automated Bot Rule
@@ -53,7 +61,7 @@ export const QuickStakeModal: React.FC<QuickStakeModalProps> = ({
   const [lastPlacedBetId, setLastPlacedBetId] = useState<string | null>(null);
 
   // Condition State
-  const [targetRunsVal, setTargetRunsVal] = useState<string>(String(initialRuns));
+  const [targetRunsVal, setTargetRunsVal] = useState<string>(initialRuns !== undefined ? String(initialRuns) : '');
   const [runsCondition, setRunsCondition] = useState<'<=' | '>=' | '=='>('<=');
 
   const [triggerOddsVal, setTriggerOddsVal] = useState<string>(initialOdds);
@@ -81,7 +89,15 @@ export const QuickStakeModal: React.FC<QuickStakeModalProps> = ({
       setLastPlacedBetId(null);
       setWallet(botEngine.getWallet());
       if (target.marketCategory === 'CRICKET_RUNS') {
-        setTargetRunsVal(String(target.runsLine || target.market.runsLine || 48));
+        const nextRuns =
+          typeof target.runsLine === 'number' && !isNaN(target.runsLine)
+            ? target.runsLine
+            : typeof target.runner?.runsLine === 'number' && !isNaN(target.runner.runsLine)
+              ? target.runner.runsLine
+              : typeof target.market?.runsLine === 'number' && !isNaN(target.market.runsLine)
+                ? target.market.runsLine
+                : undefined;
+        setTargetRunsVal(nextRuns !== undefined ? String(nextRuns) : '');
         setRunsCondition('<=');
       } else {
         setTriggerOddsVal(target.price ? target.price.toFixed(2) : '1.95');
@@ -102,7 +118,8 @@ export const QuickStakeModal: React.FC<QuickStakeModalProps> = ({
   const isGoals = marketCategory === 'FOOTBALL_GOALS';
 
   const handleAdjustRuns = (delta: number) => {
-    const current = parseInt(targetRunsVal, 10) || initialRuns;
+    const parsed = parseInt(targetRunsVal, 10);
+    const current = !isNaN(parsed) ? parsed : (initialRuns ?? 0);
     setTargetRunsVal(String(Math.max(1, current + delta)));
   };
 
@@ -135,7 +152,15 @@ export const QuickStakeModal: React.FC<QuickStakeModalProps> = ({
     setIsSubmitting(true);
     try {
       const currentOddsNum = price || parseFloat(triggerOddsVal) || 1.95;
-      const currentRunsNum = target?.runsLine || target?.market?.runsLine || (parseInt(targetRunsVal, 10) || initialRuns);
+      const parsedManualRuns = parseInt(targetRunsVal, 10);
+      const currentRunsNum = initialRuns !== undefined
+        ? initialRuns
+        : (!isNaN(parsedManualRuns) && parsedManualRuns > 0 ? parsedManualRuns : undefined);
+      if (isRuns && currentRunsNum === undefined) {
+        alert('No live runs line is available for this market right now.');
+        setIsSubmitting(false);
+        return;
+      }
       const tp = parseFloat(targetProfit);
       const sl = parseFloat(stopLoss);
 
@@ -268,6 +293,8 @@ export const QuickStakeModal: React.FC<QuickStakeModalProps> = ({
         stakeAmount: amount,
         orderTtlEnabled: effectiveTtlEnabled,
         orderTtlSeconds: effectiveTtlSeconds,
+        slippageToleranceEnabled: proGuards.slippageToleranceEnabled ?? false,
+        maxSlippageTicks: proGuards.slippageToleranceEnabled ? proGuards.defaultSlippageTicks : undefined,
         autoCashoutAttached: autoCashoutEnabled,
         takeProfitEnabled,
         stopLossEnabled,
@@ -318,7 +345,7 @@ export const QuickStakeModal: React.FC<QuickStakeModalProps> = ({
                   <Text style={styles.successSubtitle}>
                     {lastAction === 'INSTANT'
                       ? isRuns
-                        ? `Successfully placed ₹${stakeAmount} on "${runner.runnerName}" (${initialRuns} Runs). Order #${lastPlacedBetId || 'N/A'}.`
+                        ? `Successfully placed ₹${stakeAmount} on "${runner.runnerName}" (${initialRuns ?? '--'} Runs). Order #${lastPlacedBetId || 'N/A'}.`
                         : `Successfully placed ₹${stakeAmount} on ${betType} "${runner.runnerName}" at current odds ${price ? price.toFixed(2) : triggerOddsVal}. Order #${lastPlacedBetId || 'N/A'}.`
                       : isRuns
                         ? `Monitoring live line for "${market.marketName}". Will auto-stake ₹${stakeAmount} when runs ${runsCondition} ${targetRunsVal}.`
@@ -419,7 +446,7 @@ export const QuickStakeModal: React.FC<QuickStakeModalProps> = ({
                       <Ionicons name="flash" size={14} color="#10b981" />
                       <Text style={styles.instantNoticeText}>
                         {isRuns
-                          ? `Places bet immediately at current line of ${initialRuns} runs. Zero bot rules created or activated.`
+                          ? `Places bet immediately at current line of ${initialRuns ?? '--'} runs. Zero bot rules created or activated.`
                           : isGoals
                             ? `Places bet immediately at current odds of ${price ? price.toFixed(2) : triggerOddsVal}. Zero bot rules created or activated.`
                             : `Places bet immediately at current odds of ${price ? price.toFixed(2) : triggerOddsVal}. Zero bot rules created or activated.`}
@@ -440,7 +467,7 @@ export const QuickStakeModal: React.FC<QuickStakeModalProps> = ({
                         ]}>
                           <Text style={styles.sideBadgeText}>
                             {isRuns
-                              ? `${fancySide || runner.fancySide || 'YES'} (${runner.runsLine || initialRuns})`
+                              ? `${fancySide || runner.fancySide || 'YES'} (${runner.runsLine ?? initialRuns ?? '--'})`
                               : `${betType} ${runner.runnerName}`}
                           </Text>
                         </View>
@@ -494,7 +521,7 @@ export const QuickStakeModal: React.FC<QuickStakeModalProps> = ({
                                 value={targetRunsVal}
                                 onChangeText={setTargetRunsVal}
                                 keyboardType="numeric"
-                                placeholder="48"
+                                placeholder="--"
                                 placeholderTextColor={Colors.textMuted}
                               />
                               <Text style={styles.stepUnit}>Runs</Text>
@@ -713,7 +740,7 @@ export const QuickStakeModal: React.FC<QuickStakeModalProps> = ({
                       <Ionicons name="flash" size={15} color="#10b981" />
                       <Text style={[styles.summaryText, { color: '#c4f0d5' }]}>
                         {isRuns
-                          ? `Will instantly place ₹${stakeAmount} on ${fancySide || runner.fancySide || 'YES'} (${initialRuns} Runs) at current market price. No bot is created.`
+                          ? `Will instantly place ₹${stakeAmount} on ${fancySide || runner.fancySide || 'YES'} (${initialRuns ?? '--'} Runs) at current market price. No bot is created.`
                           : betType === 'LAY'
                             ? `Will instantly place LAY for ₹${stakeAmount} stake @ current odds ${price ? price.toFixed(2) : triggerOddsVal} (Liability: ₹${((parseFloat(stakeAmount) || 0) * (Math.max(1, price || parseFloat(triggerOddsVal) || 1.10) - 1)).toFixed(2)}). No bot is created.`
                             : `Will instantly place ₹${stakeAmount} on ${betType} ${runner.runnerName} @ current odds ${price ? price.toFixed(2) : triggerOddsVal}. No bot is created.`}
@@ -734,7 +761,7 @@ export const QuickStakeModal: React.FC<QuickStakeModalProps> = ({
                           {isSubmitting
                             ? 'PLACING BET ON EXCHANGE...'
                             : isRuns
-                              ? `⚡ PLACE INSTANT RUNS BET (${initialRuns} RUNS • ₹${stakeAmount})`
+                              ? `⚡ PLACE INSTANT RUNS BET (${initialRuns ?? '--'} RUNS • ₹${stakeAmount})`
                               : isGoals
                                 ? `⚡ PLACE INSTANT GOALS BET (@ ${price ? price.toFixed(2) : triggerOddsVal} • ₹${stakeAmount})`
                                 : `⚡ PLACE INSTANT BET (@ ${price ? price.toFixed(2) : triggerOddsVal} • ₹${stakeAmount})`}

@@ -475,6 +475,7 @@ class BotEngine {
       const freshMarkets = await macbookApi.getEventMarkets(eventId, existing.sportId || '4', this.wallet.jwtToken);
       if (freshMarkets && freshMarkets.length > 0) {
         existing.markets = freshMarkets;
+        this.notify();
       }
 
       // Sync Sportradar Match ID for authentic live scorecard
@@ -910,7 +911,7 @@ class BotEngine {
       }
 
       // Slippage Buffer Guard: Abort if live price drifted beyond acceptable tolerance (when enabled)
-      if (triggered && rule.slippageToleranceEnabled !== false && rule.maxSlippageTicks !== undefined && rule.maxSlippageTicks > 0) {
+      if (triggered && rule.slippageToleranceEnabled === true && rule.maxSlippageTicks !== undefined && rule.maxSlippageTicks > 0) {
         const acceptableOdds = rule.minAcceptableOdds || calculateAcceptableOdds(rule.triggerOdds, rule.betType, rule.maxSlippageTicks);
         const isSlipped = rule.betType === 'BACK'
           ? currentOdds < acceptableOdds

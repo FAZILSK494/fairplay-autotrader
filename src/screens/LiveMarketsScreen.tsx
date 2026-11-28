@@ -71,6 +71,15 @@ export const LiveMarketsScreen: React.FC<LiveMarketsProps> = ({
     };
   }, []);
 
+  // Poll sub-markets every 3s while inspecting a match so live Runs lines, Goals lines, and odds stay fresh
+  useEffect(() => {
+    if (!selectedEventId || selectedEventId.startsWith('sim_')) return;
+    const poll = setInterval(() => {
+      botEngine.refreshEventMarkets(selectedEventId);
+    }, 3000);
+    return () => clearInterval(poll);
+  }, [selectedEventId]);
+
   // Navigate to Match Sub-Markets View (Next Page)
   const handleOpenSubMarkets = (eventId: string) => {
     setSelectedEventId(eventId);
@@ -441,12 +450,14 @@ export const LiveMarketsScreen: React.FC<LiveMarketsProps> = ({
           const r2 = runners[1];
           const rDraw = runners.length > 2 ? runners[2] : null;
 
-          const r1Back = r1?.back?.[0]?.price ?? 1.85;
-          const r1Lay = r1?.lay?.[0]?.price ?? +(r1Back + 0.02).toFixed(2);
-          const r2Back = r2?.back?.[0]?.price ?? 2.10;
-          const r2Lay = r2?.lay?.[0]?.price ?? +(r2Back + 0.02).toFixed(2);
-          const drawBack = rDraw?.back?.[0]?.price ?? (isFootball ? 3.20 : null);
+          const r1Back = r1?.back?.[0]?.price ?? null;
+          const r1Lay = r1?.lay?.[0]?.price ?? (r1Back ? +(r1Back + 0.02).toFixed(2) : null);
+          const r2Back = r2?.back?.[0]?.price ?? null;
+          const r2Lay = r2?.lay?.[0]?.price ?? (r2Back ? +(r2Back + 0.02).toFixed(2) : null);
+          const drawBack = rDraw?.back?.[0]?.price ?? null;
           const drawLay = rDraw?.lay?.[0]?.price ?? (drawBack ? +(drawBack + 0.04).toFixed(2) : null);
+          const fmtVol = (size?: number | null) =>
+            size && size > 0 ? (size >= 1000 ? `${(size / 1000).toFixed(0)}K` : String(Math.round(size))) : '-';
 
           return (
             <View key={evt.eventId} style={styles.teamMatchCard}>
@@ -489,9 +500,10 @@ export const LiveMarketsScreen: React.FC<LiveMarketsProps> = ({
                 {/* 1. Runner 1 Team Odds */}
                 <View style={styles.oddsPairGroup}>
                   <TouchableOpacity
-                    style={[styles.teamOddBox, styles.backBox]}
+                    style={[styles.teamOddBox, styles.backBox, !r1Back && { opacity: 0.45 }]}
+                    disabled={!r1Back}
                     onPress={() => {
-                      if (r1 && moMarket) {
+                      if (r1 && moMarket && r1Back) {
                         setQuickStakeTarget({
                           event: evt,
                           market: moMarket,
@@ -504,14 +516,15 @@ export const LiveMarketsScreen: React.FC<LiveMarketsProps> = ({
                     }}
                     activeOpacity={0.8}
                   >
-                    <Text style={styles.oddPriceText}>{r1Back.toFixed(2)}</Text>
-                    <Text style={styles.oddVolText}>120K</Text>
+                    <Text style={styles.oddPriceText}>{r1Back ? r1Back.toFixed(2) : '-'}</Text>
+                    <Text style={styles.oddVolText}>{fmtVol(r1?.back?.[0]?.size)}</Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
-                    style={[styles.teamOddBox, styles.layBox]}
+                    style={[styles.teamOddBox, styles.layBox, !r1Lay && { opacity: 0.45 }]}
+                    disabled={!r1Lay}
                     onPress={() => {
-                      if (r1 && moMarket) {
+                      if (r1 && moMarket && r1Lay) {
                         setQuickStakeTarget({
                           event: evt,
                           market: moMarket,
@@ -524,8 +537,8 @@ export const LiveMarketsScreen: React.FC<LiveMarketsProps> = ({
                     }}
                     activeOpacity={0.8}
                   >
-                    <Text style={styles.oddPriceText}>{r1Lay.toFixed(2)}</Text>
-                    <Text style={styles.oddVolText}>85K</Text>
+                    <Text style={styles.oddPriceText}>{r1Lay ? r1Lay.toFixed(2) : '-'}</Text>
+                    <Text style={styles.oddVolText}>{fmtVol(r1?.lay?.[0]?.size)}</Text>
                   </TouchableOpacity>
                 </View>
 
@@ -550,7 +563,7 @@ export const LiveMarketsScreen: React.FC<LiveMarketsProps> = ({
                         activeOpacity={0.8}
                       >
                         <Text style={styles.oddPriceText}>{drawBack.toFixed(2)}</Text>
-                        <Text style={styles.oddVolText}>45K</Text>
+                        <Text style={styles.oddVolText}>{fmtVol(rDraw?.back?.[0]?.size)}</Text>
                       </TouchableOpacity>
 
                       <TouchableOpacity
@@ -570,7 +583,7 @@ export const LiveMarketsScreen: React.FC<LiveMarketsProps> = ({
                         activeOpacity={0.8}
                       >
                         <Text style={styles.oddPriceText}>{(drawLay || drawBack + 0.04).toFixed(2)}</Text>
-                        <Text style={styles.oddVolText}>30K</Text>
+                        <Text style={styles.oddVolText}>{fmtVol(rDraw?.lay?.[0]?.size)}</Text>
                       </TouchableOpacity>
                     </>
                   ) : (
@@ -584,9 +597,10 @@ export const LiveMarketsScreen: React.FC<LiveMarketsProps> = ({
                 {/* 3. Runner 2 Team Odds */}
                 <View style={styles.oddsPairGroup}>
                   <TouchableOpacity
-                    style={[styles.teamOddBox, styles.backBox]}
+                    style={[styles.teamOddBox, styles.backBox, !r2Back && { opacity: 0.45 }]}
+                    disabled={!r2Back}
                     onPress={() => {
-                      if (r2 && moMarket) {
+                      if (r2 && moMarket && r2Back) {
                         setQuickStakeTarget({
                           event: evt,
                           market: moMarket,
@@ -599,14 +613,15 @@ export const LiveMarketsScreen: React.FC<LiveMarketsProps> = ({
                     }}
                     activeOpacity={0.8}
                   >
-                    <Text style={styles.oddPriceText}>{r2Back.toFixed(2)}</Text>
-                    <Text style={styles.oddVolText}>190K</Text>
+                    <Text style={styles.oddPriceText}>{r2Back ? r2Back.toFixed(2) : '-'}</Text>
+                    <Text style={styles.oddVolText}>{fmtVol(r2?.back?.[0]?.size)}</Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
-                    style={[styles.teamOddBox, styles.layBox]}
+                    style={[styles.teamOddBox, styles.layBox, !r2Lay && { opacity: 0.45 }]}
+                    disabled={!r2Lay}
                     onPress={() => {
-                      if (r2 && moMarket) {
+                      if (r2 && moMarket && r2Lay) {
                         setQuickStakeTarget({
                           event: evt,
                           market: moMarket,
@@ -619,8 +634,8 @@ export const LiveMarketsScreen: React.FC<LiveMarketsProps> = ({
                     }}
                     activeOpacity={0.8}
                   >
-                    <Text style={styles.oddPriceText}>{r2Lay.toFixed(2)}</Text>
-                    <Text style={styles.oddVolText}>110K</Text>
+                    <Text style={styles.oddPriceText}>{r2Lay ? r2Lay.toFixed(2) : '-'}</Text>
+                    <Text style={styles.oddVolText}>{fmtVol(r2?.lay?.[0]?.size)}</Text>
                   </TouchableOpacity>
                 </View>
               </View>

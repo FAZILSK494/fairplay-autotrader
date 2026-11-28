@@ -24,13 +24,19 @@ export const OddsLadder: React.FC<OddsLadderProps> = ({
 }) => {
   // 1. CRICKET RUNS / FANCY MARKET RENDERER
   if (market.category === 'CRICKET_RUNS') {
-    const runsLine = market.runsLine || 48;
+    const runsLine = typeof market.runsLine === 'number' && !isNaN(market.runsLine) ? market.runsLine : null;
     const noRunner = market.runners.find((r) => r.fancySide === 'NO') || market.runners[0];
     const yesRunner = market.runners.find((r) => r.fancySide === 'YES') || market.runners[1] || market.runners[0];
-    const noRuns = noRunner?.runsLine ?? runsLine;
-    const yesRuns = yesRunner?.runsLine ?? runsLine;
+    const noRuns = typeof noRunner?.runsLine === 'number' && !isNaN(noRunner.runsLine) ? noRunner.runsLine : runsLine;
+    const yesRuns = typeof yesRunner?.runsLine === 'number' && !isNaN(yesRunner.runsLine) ? yesRunner.runsLine : runsLine;
     const noRate = noRunner?.rate || 100;
     const yesRate = yesRunner?.rate || 100;
+    const lineDisplay =
+      noRuns === null && yesRuns === null
+        ? 'SUSP'
+        : noRuns === yesRuns
+        ? String(yesRuns ?? noRuns)
+        : `${noRuns ?? '--'} / ${yesRuns ?? '--'}`;
 
     return (
       <View style={[styles.container, styles.fancyContainer]}>
@@ -42,9 +48,7 @@ export const OddsLadder: React.FC<OddsLadderProps> = ({
           </View>
           <View style={styles.runsLineBadge}>
             <Text style={styles.runsLineLabel}>RUNS LINE</Text>
-            <Text style={styles.runsLineValue}>
-              {noRuns === yesRuns ? runsLine : `${noRuns} / ${yesRuns}`}
-            </Text>
+            <Text style={styles.runsLineValue}>{lineDisplay}</Text>
           </View>
         </View>
 
@@ -52,9 +56,10 @@ export const OddsLadder: React.FC<OddsLadderProps> = ({
         <View style={styles.fancyButtonsRow}>
           {/* NO (Under / Lay) Button */}
           <TouchableOpacity
-            style={[styles.fancyBtn, styles.fancyNoBtn]}
+            style={[styles.fancyBtn, styles.fancyNoBtn, noRuns === null && { opacity: 0.45 }]}
+            disabled={noRuns === null}
             onPress={() => {
-              if (noRunner) {
+              if (noRunner && noRuns !== null) {
                 onSelectOdds(noRunner, 'LAY', noRate, {
                   marketCategory: 'CRICKET_RUNS',
                   runsLine: noRuns,
@@ -65,16 +70,19 @@ export const OddsLadder: React.FC<OddsLadderProps> = ({
           >
             <View style={styles.fancyBtnTop}>
               <Text style={styles.fancyBtnSideNo}>NO (UNDER)</Text>
-              <Text style={styles.fancyBtnRuns}>{noRuns}</Text>
+              <Text style={styles.fancyBtnRuns}>{noRuns !== null ? noRuns : '--'}</Text>
             </View>
-            <Text style={styles.fancyBtnRate}>Rate: {noRate} • Tap to auto-stake</Text>
+            <Text style={styles.fancyBtnRate}>
+              {noRuns !== null ? `Rate: ${noRate} • Tap to auto-stake` : 'Market Suspended'}
+            </Text>
           </TouchableOpacity>
 
           {/* YES (Over / Back) Button */}
           <TouchableOpacity
-            style={[styles.fancyBtn, styles.fancyYesBtn]}
+            style={[styles.fancyBtn, styles.fancyYesBtn, yesRuns === null && { opacity: 0.45 }]}
+            disabled={yesRuns === null}
             onPress={() => {
-              if (yesRunner) {
+              if (yesRunner && yesRuns !== null) {
                 onSelectOdds(yesRunner, 'BACK', yesRate, {
                   marketCategory: 'CRICKET_RUNS',
                   runsLine: yesRuns,
@@ -85,9 +93,11 @@ export const OddsLadder: React.FC<OddsLadderProps> = ({
           >
             <View style={styles.fancyBtnTop}>
               <Text style={styles.fancyBtnSideYes}>YES (OVER)</Text>
-              <Text style={styles.fancyBtnRuns}>{yesRuns}</Text>
+              <Text style={styles.fancyBtnRuns}>{yesRuns !== null ? yesRuns : '--'}</Text>
             </View>
-            <Text style={styles.fancyBtnRate}>Rate: {yesRate} • Tap to auto-stake</Text>
+            <Text style={styles.fancyBtnRate}>
+              {yesRuns !== null ? `Rate: ${yesRate} • Tap to auto-stake` : 'Market Suspended'}
+            </Text>
           </TouchableOpacity>
         </View>
       </View>

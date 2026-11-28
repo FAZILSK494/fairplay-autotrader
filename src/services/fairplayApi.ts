@@ -969,13 +969,37 @@ export const fairplayApi = {
 
       const result: Market[] = [];
 
+      const extractLineLabel = (rawName: string, mIdStr: string, runnersList: any[]): string | undefined => {
+        const idMatch = mIdStr.match(/(?:^|[.~])total=([0-9]+(?:\.[0-9]+)?)/i);
+        if (idMatch?.[1]) return idMatch[1];
+        for (const rr of runnersList || []) {
+          const rName = String(rr?.name || '');
+          const rMatch = rName.match(/\b(?:over|under)\s+([0-9]+(?:\.[0-9]+)?)\b/i);
+          if (rMatch?.[1]) return rMatch[1];
+        }
+        const nameMatch = rawName.match(/\b([0-9]+\.[5])\b/);
+        return nameMatch?.[1];
+      };
+
+      const isNonGoalProp = (nameLower: string): boolean =>
+        nameLower.includes('corner') ||
+        nameLower.includes('card') ||
+        nameLower.includes('booking') ||
+        nameLower.includes('offside') ||
+        nameLower.includes('foul') ||
+        nameLower.includes('throw') ||
+        nameLower.includes('kick');
+
       for (const m of marketsData) {
         if (!m || !m.id) continue;
 
         const mIdStr = String(m.id);
+        const rawName = String(m.name || '');
+        const nameLower = rawName.toLowerCase();
+
         const isBm =
           (m.mtype?.toUpperCase() === 'MATCH_ODDS_SB' &&
-            (mIdStr.endsWith('_SB') || m.name?.toUpperCase().includes('BOOKMAKER'))) ||
+            (mIdStr.endsWith('_SB') || rawName.toUpperCase().includes('BOOKMAKER'))) ||
           m.btype === 'BOOKMAKER';
         const isRuns =
           m.btype === 'LINE' ||
@@ -983,9 +1007,16 @@ export const fairplayApi = {
           m.mtype === 'INNINGS_RUNS' ||
           mIdStr.endsWith('.FY');
         const isGoals =
-          sportId === '1' &&
+          String(sportId) === '1' &&
           !isRuns &&
-          (m.name?.toLowerCase().includes('goal') || m.name?.toLowerCase().includes('total'));
+          !isNonGoalProp(nameLower) &&
+          (nameLower.includes('goal') ||
+            nameLower.includes('total') ||
+            nameLower.includes('over/under') ||
+            nameLower.includes('both teams to score') ||
+            mIdStr.includes('.18.total=') ||
+            mIdStr.includes('.68.total=') ||
+            mIdStr.includes('.90.total='));
 
         const category: MarketCategory = isRuns
           ? 'CRICKET_RUNS'
@@ -997,6 +1028,18 @@ export const fairplayApi = {
 
         const marketType: MarketType = isRuns ? 'FANCY' : isBm ? 'BM' : 'MO';
         let marketRunsLine: number | undefined = undefined;
+
+        let marketDisplayName = rawName || (isBm ? 'Bookmaker' : 'Match Odds');
+        if (!isRuns && nameLower.includes('total')) {
+          const lineLabel = extractLineLabel(rawName, mIdStr, Array.isArray(m.runners) ? m.runners : []);
+          if (lineLabel && !rawName.includes(lineLabel)) {
+            if (nameLower === 'total') {
+              marketDisplayName = `Total Goals (O/U ${lineLabel})`;
+            } else {
+              marketDisplayName = `${rawName} (O/U ${lineLabel})`;
+            }
+          }
+        }
 
         const runners: Runner[] = [];
         if (m.consolidatedRunner) {
@@ -1012,6 +1055,10 @@ export const fairplayApi = {
               if (b.price && b.price > 0) {
                 runnerMap.get(rId)!.back.push({ price: Number(b.price), size: Number(b.size || 0) });
               }
+              if (marketRunsLine === undefined && typeof b.line === 'number' && !isNaN(b.line)) {
+                marketRunsLine = b.line;
+                runnerMap.get(rId)!.runsLine = b.line;
+              }
             });
           }
           if (Array.isArray(m.consolidatedRunner.lay)) {
@@ -1025,6 +1072,10 @@ export const fairplayApi = {
               if (l.price && l.price > 0) {
                 runnerMap.get(rId)!.lay.push({ price: Number(l.price), size: Number(l.size || 0) });
               }
+              if (marketRunsLine === undefined && typeof l.line === 'number' && !isNaN(l.line)) {
+                marketRunsLine = l.line;
+                runnerMap.get(rId)!.runsLine = l.line;
+              }
             });
           }
           runners.push(...runnerMap.values());
@@ -1034,37 +1085,33 @@ export const fairplayApi = {
             const baseId = String(r.id ?? r.selectionId ?? 1);
             const firstBack = Array.isArray(r.back) && r.back.length > 0 ? r.back[0] : null;
             const firstLay = Array.isArray(r.lay) && r.lay.length > 0 ? r.lay[0] : null;
-            const yesLine = firstBack?.line != null ? Number(firstBack.line) : undefined;
-            const noLine = firstLay?.line != null ? Number(firstLay.line) : undefined;
-            const yesRate = firstBack?.price ? Number(firstBack.price) : 100;
-            const noRate = firstLay?.price ? Number(firstLay.price) : 100;
+            const yesLine = typeof firstBack?.line === 'number' && !isNaN(firstBack.line) ? Number(firstBack.line) : undefined;
+            const noLine = typeof firstLay?.line === 'number' && !isNaN(firstLay.line) ? Number(firstLay.line) : undefined;
+            const yesRate = firstBack?.price && firstBack.price > 0 ? Number(firstBack.price) : 100;
+            const noRate = firstLay?.price && firstLay.price > 0 ? Number(firstLay.price) : 100;
             marketRunsLine = yesLine ?? noLine;
 
-            if (marketRunsLine !== undefined) {
-              runners.push({
-                runnerId: `${baseId}_no`,
-                runnerName: `NO (${noLine ?? marketRunsLine})`,
-                fancySide: 'NO',
-                runsLine: noLine ?? marketRunsLine,
-                rate: noRate,
-                back: [],
-                lay: [{ price: noRate, size: Number(firstLay?.size || 25000) }],
-                status: r.status || m.status || 'ACTIVE',
-              });
-              runners.push({
-                runnerId: `${baseId}_yes`,
-                runnerName: `YES (${yesLine ?? marketRunsLine})`,
-                fancySide: 'YES',
-                runsLine: yesLine ?? marketRunsLine,
-                rate: yesRate,
-                back: [{ price: yesRate, size: Number(firstBack?.size || 25000) }],
-                lay: [],
-                status: r.status || m.status || 'ACTIVE',
-              });
-            }
-          }
-
-          if (runners.length === 0) {
+            runners.push({
+              runnerId: `${baseId}_no`,
+              runnerName: noLine !== undefined ? `NO (${noLine})` : 'NO (SUSP)',
+              fancySide: 'NO',
+              runsLine: noLine,
+              rate: noRate,
+              back: [],
+              lay: noLine !== undefined ? [{ price: noRate, size: Number(firstLay?.size || 25000) }] : [],
+              status: noLine !== undefined ? (r.status || m.status || 'OPEN') : 'SUSPENDED',
+            });
+            runners.push({
+              runnerId: `${baseId}_yes`,
+              runnerName: yesLine !== undefined ? `YES (${yesLine})` : 'YES (SUSP)',
+              fancySide: 'YES',
+              runsLine: yesLine,
+              rate: yesRate,
+              back: yesLine !== undefined ? [{ price: yesRate, size: Number(firstBack?.size || 25000) }] : [],
+              lay: [],
+              status: yesLine !== undefined ? (r.status || m.status || 'OPEN') : 'SUSPENDED',
+            });
+          } else {
             for (const r of m.runners) {
               const backs: RunnerOdds[] = Array.isArray(r.back)
                 ? r.back.filter((b: any) => b && b.price > 0).map((b: any) => ({ price: Number(b.price), size: Number(b.size || 0) }))
@@ -1072,8 +1119,9 @@ export const fairplayApi = {
               const lays: RunnerOdds[] = Array.isArray(r.lay)
                 ? r.lay.filter((l: any) => l && l.price > 0).map((l: any) => ({ price: Number(l.price), size: Number(l.size || 0) }))
                 : [];
-              const rLine = r.back?.[0]?.line ?? r.lay?.[0]?.line;
-              if (marketRunsLine === undefined && typeof rLine === 'number') {
+              const rLineRaw = r.back?.[0]?.line ?? r.lay?.[0]?.line;
+              const rLine = typeof rLineRaw === 'number' && !isNaN(rLineRaw) ? rLineRaw : undefined;
+              if (marketRunsLine === undefined && rLine !== undefined) {
                 marketRunsLine = rLine;
               }
 
@@ -1091,7 +1139,7 @@ export const fairplayApi = {
 
         result.push({
           marketId: mIdStr,
-          marketName: m.name || (isBm ? 'Bookmaker' : 'Match Odds'),
+          marketName: marketDisplayName,
           marketType,
           category,
           status: m.status || 'OPEN',
@@ -1105,6 +1153,26 @@ export const fairplayApi = {
           maxStake: typeof m.maxStake === 'number' ? m.maxStake : undefined,
         });
       }
+
+      // Prioritize active, priced markets first within Fancy Runs and Football Goals so default selection is live
+      const scoreMarketPriority = (mkt: Market): number => {
+        const isOpen = String(mkt.status || '').toUpperCase() === 'OPEN';
+        const hasLine = typeof mkt.runsLine === 'number';
+        const hasOdds = mkt.runners.some((r) => (r.back[0]?.price ?? 0) > 0 || (r.lay[0]?.price ?? 0) > 0);
+        let score = 0;
+        if (isOpen) score += 10;
+        if (mkt.category === 'CRICKET_RUNS') {
+          if (hasLine) score += 20;
+        } else if (mkt.category === 'FOOTBALL_GOALS') {
+          if (hasOdds) score += 20;
+          if (!mkt.marketName.includes('&')) score += 5;
+          if (mkt.marketId.includes('.18.total=')) score += 4;
+        } else if (hasOdds) {
+          score += 5;
+        }
+        return score;
+      };
+      result.sort((a, b) => scoreMarketPriority(b) - scoreMarketPriority(a));
 
       if (result.length > 0) return result;
       return eventId.startsWith('sim_') ? getSimulatedMarkets(eventId) : [];

@@ -8,6 +8,7 @@ import {
   TextInput,
   Switch,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Colors } from '../theme/colors';
@@ -25,6 +26,8 @@ import {
   ActivePosition,
   CashoutMethod,
 } from '../types';
+
+const createRuleTimestamp = () => Date.now();
 
 interface AutoStakeProps {
   onSuccess: () => void;
@@ -87,19 +90,23 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
     };
   }, []);
 
-  // Strategy Mode Selector: 'CRICKET_RUNS' | 'FOOTBALL_GOALS' | 'MATCH_ODDS'
+  // Strategy Mode Selector: 'CRICKET_RUNS' | 'FOOTBALL_GOALS' | 'MATCH_ODDS' | 'BOOKMAKER'
   const [strategyMode, setStrategyMode] = useState<MarketCategory>(
     initialPrefill?.marketCategory || 'CRICKET_RUNS'
   );
 
-  // Filter events based on strategy mode
+  // Filter events strictly for Cricket Runs & Football Goals so Cricket matches never masquerade as Football
   const eligibleEvents = events.filter((e) => {
     if (strategyMode === 'CRICKET_RUNS') return String(e.sportId) === '4';
     if (strategyMode === 'FOOTBALL_GOALS') return String(e.sportId) === '1';
+    if (strategyMode === 'BOOKMAKER') return String(e.sportId) === '4' || (e.markets || []).some((m) => m.category === 'BOOKMAKER' || m.marketType === 'BM');
     return true;
   });
 
-  const availableEvents = eligibleEvents.length > 0 ? eligibleEvents : events;
+  const availableEvents =
+    strategyMode === 'CRICKET_RUNS' || strategyMode === 'FOOTBALL_GOALS'
+      ? eligibleEvents
+      : (eligibleEvents.length > 0 ? eligibleEvents : events);
 
   // Selected Event
   const [selectedEventId, setSelectedEventId] = useState<string>(
@@ -108,7 +115,7 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
 
   const selectedEvent = availableEvents.find((e) => e.eventId === selectedEventId) || availableEvents[0];
 
-  // Filter markets for the selected event based on strategy
+  // Filter markets strictly for the chosen strategy (never silently fall back to Match Odds when in Runs/Goals/Bookmaker)
   const eligibleMarkets = (selectedEvent?.markets || []).filter((m) => {
     if (strategyMode === 'BOOKMAKER') return m.category === 'BOOKMAKER' || m.marketType === 'BM';
     if (strategyMode === 'CRICKET_RUNS') return m.category === 'CRICKET_RUNS';
@@ -116,7 +123,7 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
     return m.category === 'MATCH_ODDS' || m.marketType === 'MO' || !m.category;
   });
 
-  const availableMarkets = eligibleMarkets.length > 0 ? eligibleMarkets : (selectedEvent?.markets || []);
+  const availableMarkets = eligibleMarkets;
 
   // Selected Market
   const [selectedMarketId, setSelectedMarketId] = useState<string>(
@@ -126,28 +133,53 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
   const selectedMarket = availableMarkets.find((m) => m.marketId === selectedMarketId) || availableMarkets[0];
   const runners = selectedMarket?.runners || [];
 
+  // Fancy & Bet Type States (declared before selectedRunner so Cricket Runs selects YES/NO side accurately)
+  const [fancySide, setFancySide] = useState<'YES' | 'NO'>('YES');
+  const [betType, setBetType] = useState<BetType>(initialPrefill?.betType || 'BACK');
+
   // Selected Runner
   const [selectedRunnerId, setSelectedRunnerId] = useState<string>(
     initialPrefill?.runnerId || (runners[0]?.runnerId ?? '')
   );
 
-  const selectedRunner = runners.find((r) => r.runnerId === selectedRunnerId) || runners[0];
+  const selectedRunner =
+    strategyMode === 'CRICKET_RUNS'
+      ? runners.find((r) => r.fancySide === fancySide) || runners.find((r) => r.runnerId === selectedRunnerId) || runners[0]
+      : runners.find((r) => r.runnerId === selectedRunnerId) || runners[0];
+
+  const liveSelectedRunsLine =
+    typeof selectedRunner?.runsLine === 'number' && !isNaN(selectedRunner.runsLine)
+      ? selectedRunner.runsLine
+      : typeof selectedMarket?.runsLine === 'number' && !isNaN(selectedMarket.runsLine)
+        ? selectedMarket.runsLine
+        : undefined;
+
+  const liveSelectedRunnerOdds =
+    betType === 'BACK'
+      ? (selectedRunner?.back?.[0]?.price ?? selectedRunner?.lay?.[0]?.price ?? undefined)
+      : (selectedRunner?.lay?.[0]?.price ?? selectedRunner?.back?.[0]?.price ?? undefined);
 
   // Cricket Runs States
   const [runsCondition, setRunsCondition] = useState<'<=' | '>=' | '=='>(
     initialPrefill?.runsCondition || '<='
   );
   const [targetRuns, setTargetRuns] = useState<string>(
-    initialPrefill?.targetRuns ? String(initialPrefill.targetRuns) : String(selectedMarket?.runsLine || 48)
+    initialPrefill?.targetRuns !== undefined
+      ? String(initialPrefill.targetRuns)
+      : (liveSelectedRunsLine !== undefined ? String(liveSelectedRunsLine) : '')
   );
-  const [fancySide, setFancySide] = useState<'YES' | 'NO'>('YES');
 
   // Football Goals & Match Odds States
-  const [betType, setBetType] = useState<BetType>(initialPrefill?.betType || 'BACK');
   const [oddsOperator, setOddsOperator] = useState<ConditionOperator>('>=');
   const [triggerOdds, setTriggerOdds] = useState<string>(
-    initialPrefill?.odds ? initialPrefill.odds.toFixed(2) : '1.95'
+    initialPrefill?.odds
+      ? initialPrefill.odds.toFixed(2)
+      : (liveSelectedRunnerOdds && liveSelectedRunnerOdds >= 1.01 ? liveSelectedRunnerOdds.toFixed(2) : '')
   );
+
+  const [isLoadingMarkets, setIsLoadingMarkets] = useState<boolean>(false);
+  const [hasEditedRuns, setHasEditedRuns] = useState<boolean>(initialPrefill?.targetRuns !== undefined);
+  const [hasEditedOdds, setHasEditedOdds] = useState<boolean>(initialPrefill?.odds !== undefined);
 
   // Common Staking States
   const [stakeAmount, setStakeAmount] = useState<string>('1000');
@@ -166,7 +198,7 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
   // Pro Risk & Execution Guards
   const [orderTtlEnabled, setOrderTtlEnabled] = useState<boolean>(false);
   const [orderTtlSeconds, setOrderTtlSeconds] = useState<number>(6);
-  const [slippageToleranceEnabled, setSlippageToleranceEnabled] = useState<boolean>(true);
+  const [slippageToleranceEnabled, setSlippageToleranceEnabled] = useState<boolean>(false);
   const [maxSlippageTicks, setMaxSlippageTicks] = useState<number>(3);
 
   useEffect(() => {
@@ -174,9 +206,66 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
       const guards = await storageService.getProRiskGuardsConfig();
       setOrderTtlEnabled(guards.orderTtlEnabled ?? false);
       if (guards.defaultTtlSeconds) setOrderTtlSeconds(guards.defaultTtlSeconds);
+      setSlippageToleranceEnabled(guards.slippageToleranceEnabled ?? false);
       if (guards.defaultSlippageTicks) setMaxSlippageTicks(guards.defaultSlippageTicks);
     })();
   }, []);
+
+  // Automatically fetch & live-poll sub-markets (Fancy Runs, Football Goals, Bookmaker) for selected match in Bot Wizard
+  const activeEventId = selectedEvent?.eventId;
+  useEffect(() => {
+    if (activeSubTab !== 'create' || !activeEventId || activeEventId.startsWith('sim_')) {
+      setIsLoadingMarkets(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoadingMarkets(true);
+
+    botEngine.refreshEventMarkets(activeEventId).finally(() => {
+      if (!cancelled) setIsLoadingMarkets(false);
+    });
+
+    const interval = setInterval(() => {
+      botEngine.refreshEventMarkets(activeEventId);
+    }, 3000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [activeSubTab, activeEventId]);
+
+  // Keep event / market / runner aligned with loaded events, and auto-sync live Runs / Odds until user edits manually
+  useEffect(() => {
+    if (selectedEvent && selectedEvent.eventId !== selectedEventId) {
+      setSelectedEventId(selectedEvent.eventId);
+    }
+    if (selectedMarket && selectedMarket.marketId !== selectedMarketId) {
+      setSelectedMarketId(selectedMarket.marketId);
+    } else if (!selectedMarket && selectedMarketId !== '') {
+      setSelectedMarketId('');
+    }
+    if (selectedRunner && selectedRunner.runnerId !== selectedRunnerId) {
+      setSelectedRunnerId(selectedRunner.runnerId);
+    } else if (!selectedRunner && selectedRunnerId !== '') {
+      setSelectedRunnerId('');
+    }
+  }, [selectedEvent, selectedEventId, selectedMarket, selectedMarketId, selectedRunner, selectedRunnerId]);
+
+  useEffect(() => {
+    if (strategyMode === 'CRICKET_RUNS') {
+      if (!hasEditedRuns) {
+        const nextRuns = liveSelectedRunsLine !== undefined ? String(liveSelectedRunsLine) : '';
+        setTargetRuns((prev) => (prev === nextRuns ? prev : nextRuns));
+      }
+    } else if (!hasEditedOdds) {
+      const nextOdds = liveSelectedRunnerOdds && liveSelectedRunnerOdds >= 1.01
+        ? liveSelectedRunnerOdds.toFixed(2)
+        : '';
+      setTriggerOdds((prev) => (prev === nextOdds ? prev : nextOdds));
+    }
+  }, [strategyMode, hasEditedRuns, hasEditedOdds, liveSelectedRunsLine, liveSelectedRunnerOdds]);
 
   useEffect(() => {
     if (initialPrefill) {
@@ -193,8 +282,11 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
       if (initialPrefill.runnerId) {
         setSelectedRunnerId(initialPrefill.runnerId);
       }
-      if (initialPrefill.targetRuns) {
+      if (initialPrefill.targetRuns !== undefined) {
+        setHasEditedRuns(true);
         setTargetRuns(String(initialPrefill.targetRuns));
+      } else {
+        setHasEditedRuns(false);
       }
       if (initialPrefill.runsCondition) {
         setRunsCondition(initialPrefill.runsCondition);
@@ -203,20 +295,31 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
         setBetType(initialPrefill.betType);
       }
       if (initialPrefill.odds) {
+        setHasEditedOdds(true);
         setTriggerOdds(initialPrefill.odds.toFixed(2));
+      } else {
+        setHasEditedOdds(false);
       }
     }
   }, [initialPrefill]);
 
   // Switch Strategy handler
   const handleSwitchStrategy = (mode: MarketCategory) => {
+    setHasEditedRuns(false);
+    setHasEditedOdds(false);
     setStrategyMode(mode);
+
     const newEligible = events.filter((e) => {
       if (mode === 'CRICKET_RUNS') return String(e.sportId) === '4';
       if (mode === 'FOOTBALL_GOALS') return String(e.sportId) === '1';
+      if (mode === 'BOOKMAKER') return String(e.sportId) === '4' || (e.markets || []).some((m) => m.category === 'BOOKMAKER' || m.marketType === 'BM');
       return true;
     });
-    const firstEvt = newEligible[0] || events[0];
+    const firstEvt =
+      mode === 'CRICKET_RUNS' || mode === 'FOOTBALL_GOALS'
+        ? newEligible[0]
+        : (newEligible[0] || events[0]);
+
     if (firstEvt) {
       setSelectedEventId(firstEvt.eventId);
       const mkts = (firstEvt.markets || []).filter((m) => {
@@ -226,15 +329,33 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
         return m.category === 'MATCH_ODDS' || m.marketType === 'MO';
       });
       if (mkts.length > 0) {
-        setSelectedMarketId(mkts[0].marketId);
-        if (mkts[0].runsLine) setTargetRuns(String(mkts[0].runsLine));
-        if (mkts[0].runners.length > 0) {
-          setSelectedRunnerId(mkts[0].runners[0].runnerId);
-          const r0 = mkts[0].runners[0];
-          const bestBack = r0.back?.[0]?.price;
-          if (bestBack) setTriggerOdds(bestBack.toFixed(2));
+        const firstMkt = mkts[0];
+        setSelectedMarketId(firstMkt.marketId);
+        if (mode === 'CRICKET_RUNS') {
+          const line = typeof firstMkt.runsLine === 'number' ? firstMkt.runsLine : firstMkt.runners?.[0]?.runsLine;
+          setTargetRuns(typeof line === 'number' ? String(line) : '');
         }
+        if (firstMkt.runners.length > 0) {
+          setSelectedRunnerId(firstMkt.runners[0].runnerId);
+          const r0 = firstMkt.runners[0];
+          const bestPrice = betType === 'BACK' ? (r0.back?.[0]?.price ?? r0.lay?.[0]?.price) : (r0.lay?.[0]?.price ?? r0.back?.[0]?.price);
+          setTriggerOdds(bestPrice && bestPrice >= 1.01 ? bestPrice.toFixed(2) : '');
+        } else {
+          setSelectedRunnerId('');
+          setTriggerOdds('');
+        }
+      } else {
+        setSelectedMarketId('');
+        setSelectedRunnerId('');
+        setTargetRuns('');
+        setTriggerOdds('');
       }
+    } else {
+      setSelectedEventId('');
+      setSelectedMarketId('');
+      setSelectedRunnerId('');
+      setTargetRuns('');
+      setTriggerOdds('');
     }
   };
 
@@ -248,7 +369,7 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
     }
 
     if (!selectedEvent || !selectedMarket) {
-      alert('Please select an active in-play event and market');
+      alert('No matching live market is loaded for this strategy yet. Wait a moment for sub-markets to load or choose another match.');
       return;
     }
 
@@ -256,14 +377,24 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
     try {
       let runnerId = selectedRunner?.runnerId || '';
       let runnerName = selectedRunner?.runnerName || '';
-      const executedOdds = parseFloat(triggerOdds) || 1.95;
+      const executedOdds = parseFloat(triggerOdds) || liveSelectedRunnerOdds || 1.95;
       let executedRuns: number | undefined = undefined;
 
       if (strategyMode === 'CRICKET_RUNS') {
-        const runsVal = parseInt(targetRuns, 10) || selectedMarket.runsLine || 48;
+        const parsedInputRuns = parseInt(targetRuns, 10);
+        const runsVal = !isNaN(parsedInputRuns) && parsedInputRuns > 0 ? parsedInputRuns : liveSelectedRunsLine;
+        if (runsVal === undefined || isNaN(runsVal)) {
+          alert('No live runs line available for this market right now (market may be suspended).');
+          setIsPlacingInstant(false);
+          return;
+        }
         executedRuns = runsVal;
         runnerName = `${fancySide} (${runsVal} Runs)`;
         runnerId = selectedRunner?.runnerId || `fancy_${selectedMarket.marketId}_${fancySide}`;
+      } else if (!executedOdds || executedOdds < 1.01) {
+        alert('No valid live odds available for this selection.');
+        setIsPlacingInstant(false);
+        return;
       }
 
       const tp = parseFloat(targetProfitPercent);
@@ -325,8 +456,10 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
 
       const ruleName = `${selectedMarket.marketName}: Runs ${runsCondition} ${runsVal} (${fancySide})`;
 
+      const nowTs = createRuleTimestamp();
+
       await botEngine.addRule({
-        id: 'rule_runs_' + Date.now(),
+        id: 'rule_runs_' + nowTs,
         name: ruleName,
         enabled: true,
         sportId: selectedEvent.sportId,
@@ -353,7 +486,7 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
         autoCashoutAttached: false,
         isSimulated: wallet.isSimulationMode,
         status: 'WATCHING',
-        createdAt: Date.now(),
+        createdAt: nowTs,
       });
 
       setActiveSubTab('bots');
@@ -380,8 +513,10 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
         ? `Goals: ${selectedRunner?.runnerName || selectedMarket.marketName} @ ${oddsOperator} ${odds}`
         : `${betType} ${selectedRunner?.runnerName || 'Selection'} @ ${oddsOperator} ${odds}`;
 
+    const oddsNowTs = createRuleTimestamp();
+
     await botEngine.addRule({
-      id: 'rule_odds_' + Date.now(),
+      id: 'rule_odds_' + oddsNowTs,
       name: ruleName,
       enabled: true,
       sportId: selectedEvent.sportId,
@@ -417,7 +552,7 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
       cashoutMethod,
       isSimulated: wallet.isSimulationMode,
       status: 'WATCHING',
-      createdAt: Date.now(),
+      createdAt: oddsNowTs,
     });
 
     setActiveSubTab('bots');
@@ -624,73 +759,175 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
             </View>
 
             <Text style={styles.subLabel}>SELECT IN-PLAY MATCH</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.horizontalScroll}>
-              {availableEvents.map((evt) => {
-                const isSelected = selectedEventId === evt.eventId;
-                return (
-                  <TouchableOpacity
-                    key={evt.eventId}
-                    style={[styles.eventChip, isSelected && styles.eventChipActive]}
-                    onPress={() => {
-                      setSelectedEventId(evt.eventId);
-                      const mkts = (evt.markets || []).filter((m) => {
-                        if (strategyMode === 'BOOKMAKER') return m.category === 'BOOKMAKER' || m.marketType === 'BM';
-                        if (strategyMode === 'CRICKET_RUNS') return m.category === 'CRICKET_RUNS';
-                        if (strategyMode === 'FOOTBALL_GOALS') return m.category === 'FOOTBALL_GOALS';
-                        return m.category === 'MATCH_ODDS' || m.marketType === 'MO';
-                      });
-                      if (mkts.length > 0) {
-                        setSelectedMarketId(mkts[0].marketId);
-                        if (mkts[0].runsLine) setTargetRuns(String(mkts[0].runsLine));
-                        if (mkts[0].runners.length > 0) setSelectedRunnerId(mkts[0].runners[0].runnerId);
-                      }
-                    }}
-                  >
-                    <Text style={[styles.eventChipText, isSelected && styles.eventChipTextActive]}>
-                      {evt.eventName}
-                    </Text>
-                    <Text style={styles.competitionText}>{evt.competitionName}</Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
+            {availableEvents.length === 0 ? (
+              <View style={styles.marketLoadingBox}>
+                <Text style={styles.marketEmptyText}>
+                  {strategyMode === 'FOOTBALL_GOALS'
+                    ? 'No live Football matches available in the current feed.'
+                    : strategyMode === 'CRICKET_RUNS'
+                      ? 'No live Cricket matches available in the current feed.'
+                      : 'No live matches loaded yet.'}
+                </Text>
+              </View>
+            ) : (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.horizontalScroll}>
+                {availableEvents.map((evt) => {
+                  const isSelected = selectedEventId === evt.eventId;
+                  return (
+                    <TouchableOpacity
+                      key={evt.eventId}
+                      style={[styles.eventChip, isSelected && styles.eventChipActive]}
+                      onPress={() => {
+                        setHasEditedRuns(false);
+                        setHasEditedOdds(false);
+                        setSelectedEventId(evt.eventId);
+                        const mkts = (evt.markets || []).filter((m) => {
+                          if (strategyMode === 'BOOKMAKER') return m.category === 'BOOKMAKER' || m.marketType === 'BM';
+                          if (strategyMode === 'CRICKET_RUNS') return m.category === 'CRICKET_RUNS';
+                          if (strategyMode === 'FOOTBALL_GOALS') return m.category === 'FOOTBALL_GOALS';
+                          return m.category === 'MATCH_ODDS' || m.marketType === 'MO';
+                        });
+                        if (mkts.length > 0) {
+                          const firstMkt = mkts[0];
+                          setSelectedMarketId(firstMkt.marketId);
+                          if (strategyMode === 'CRICKET_RUNS') {
+                            const line = typeof firstMkt.runsLine === 'number' ? firstMkt.runsLine : firstMkt.runners?.[0]?.runsLine;
+                            setTargetRuns(typeof line === 'number' ? String(line) : '');
+                          }
+                          if (firstMkt.runners.length > 0) {
+                            const r0 = firstMkt.runners[0];
+                            setSelectedRunnerId(r0.runnerId);
+                            const liveP = betType === 'BACK' ? (r0.back?.[0]?.price ?? r0.lay?.[0]?.price) : (r0.lay?.[0]?.price ?? r0.back?.[0]?.price);
+                            setTriggerOdds(liveP && liveP >= 1.01 ? liveP.toFixed(2) : '');
+                          } else {
+                            setSelectedRunnerId('');
+                            setTriggerOdds('');
+                          }
+                        } else {
+                          setSelectedMarketId('');
+                          setSelectedRunnerId('');
+                          setTargetRuns('');
+                          setTriggerOdds('');
+                        }
+                      }}
+                    >
+                      <Text style={[styles.eventChipText, isSelected && styles.eventChipTextActive]}>
+                        {evt.eventName}
+                      </Text>
+                      <Text style={styles.competitionText}>{evt.competitionName}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            )}
 
             <View style={{ height: 12 }} />
 
             <View style={styles.cardHeaderRow}>
               <Text style={styles.subLabel}>
-                {strategyMode === 'CRICKET_RUNS' ? 'SELECT RUNS MARKET' : 'SELECT MARKET'}
+                {strategyMode === 'CRICKET_RUNS'
+                  ? 'SELECT RUNS MARKET'
+                  : strategyMode === 'FOOTBALL_GOALS'
+                    ? 'SELECT GOALS MARKET'
+                    : 'SELECT MARKET'}
               </Text>
-              {strategyMode === 'CRICKET_RUNS' && selectedMarket?.runsLine && (
+              {strategyMode === 'CRICKET_RUNS' ? (
+                liveSelectedRunsLine !== undefined ? (
+                  <View style={styles.liveLineIndicator}>
+                    <Text style={styles.liveLineText}>Live Line: {liveSelectedRunsLine} Runs</Text>
+                  </View>
+                ) : selectedMarket ? (
+                  <View style={styles.liveLineSuspended}>
+                    <Text style={styles.liveLineSuspendedText}>Suspended / Waiting Line</Text>
+                  </View>
+                ) : null
+              ) : liveSelectedRunnerOdds ? (
                 <View style={styles.liveLineIndicator}>
-                  <Text style={styles.liveLineText}>Live Line: {selectedMarket.runsLine} Runs</Text>
+                  <Text style={styles.liveLineText}>Live {betType}: {liveSelectedRunnerOdds.toFixed(2)}</Text>
                 </View>
-              )}
+              ) : null}
             </View>
 
-            <View style={styles.marketsGrid}>
-              {availableMarkets.map((m) => {
-                const isSelected = selectedMarketId === m.marketId;
-                return (
-                  <TouchableOpacity
-                    key={m.marketId}
-                    style={[styles.marketSelectBtn, isSelected && styles.marketSelectBtnActive]}
-                    onPress={() => {
-                      setSelectedMarketId(m.marketId);
-                      if (m.runsLine) setTargetRuns(String(m.runsLine));
-                      if (m.runners.length > 0) setSelectedRunnerId(m.runners[0].runnerId);
-                    }}
-                  >
-                    <Text style={[styles.marketSelectName, isSelected && styles.marketSelectNameActive]}>
-                      {m.marketName}
+            {availableMarkets.length === 0 ? (
+              <View style={styles.marketLoadingBox}>
+                {isLoadingMarkets ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <ActivityIndicator size="small" color={Colors.primary} />
+                    <Text style={styles.marketEmptyText}>Fetching live Fairplay sub-markets...</Text>
+                  </View>
+                ) : (
+                  <View style={{ gap: 8 }}>
+                    <Text style={styles.marketEmptyText}>
+                      {strategyMode === 'CRICKET_RUNS'
+                        ? 'No open Cricket Runs / Fancy markets available for this match right now.'
+                        : strategyMode === 'FOOTBALL_GOALS'
+                          ? 'No open Football Goals (Over/Under) markets available for this match right now.'
+                          : strategyMode === 'BOOKMAKER'
+                            ? 'No Bookmaker market available for this match.'
+                            : 'No active markets found for this match.'}
                     </Text>
-                    {m.runsLine ? (
-                      <Text style={styles.marketSelectRuns}>Line: {m.runsLine} runs</Text>
-                    ) : null}
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
+                    {selectedEvent && (
+                      <TouchableOpacity
+                        style={styles.syncMarketsBtn}
+                        onPress={() => {
+                          setIsLoadingMarkets(true);
+                          botEngine.refreshEventMarkets(selectedEvent.eventId).finally(() => setIsLoadingMarkets(false));
+                        }}
+                      >
+                        <Ionicons name="refresh" size={12} color={Colors.primary} />
+                        <Text style={styles.syncMarketsBtnText}>SYNC LIVE MARKETS</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                )}
+              </View>
+            ) : (
+              <View style={styles.marketsGrid}>
+                {availableMarkets.map((m) => {
+                  const isSelected = selectedMarketId === m.marketId;
+                  const firstBack = m.runners?.[0]?.back?.[0]?.price;
+                  const firstLay = m.runners?.[0]?.lay?.[0]?.price;
+                  const mHasRuns = typeof m.runsLine === 'number' && !isNaN(m.runsLine);
+                  return (
+                    <TouchableOpacity
+                      key={m.marketId}
+                      style={[styles.marketSelectBtn, isSelected && styles.marketSelectBtnActive]}
+                      onPress={() => {
+                        setHasEditedRuns(false);
+                        setHasEditedOdds(false);
+                        setSelectedMarketId(m.marketId);
+                        if (strategyMode === 'CRICKET_RUNS') {
+                          const targetR = m.runners?.find((rr) => rr.fancySide === fancySide) || m.runners?.[0];
+                          const line = typeof targetR?.runsLine === 'number' ? targetR.runsLine : m.runsLine;
+                          setTargetRuns(typeof line === 'number' && !isNaN(line) ? String(line) : '');
+                          if (targetR) setSelectedRunnerId(targetR.runnerId);
+                        } else if (m.runners.length > 0) {
+                          const r0 = m.runners[0];
+                          setSelectedRunnerId(r0.runnerId);
+                          const liveP = betType === 'BACK' ? (r0.back?.[0]?.price ?? r0.lay?.[0]?.price) : (r0.lay?.[0]?.price ?? r0.back?.[0]?.price);
+                          setTriggerOdds(liveP && liveP >= 1.01 ? liveP.toFixed(2) : '');
+                        }
+                      }}
+                    >
+                      <Text style={[styles.marketSelectName, isSelected && styles.marketSelectNameActive]} numberOfLines={2}>
+                        {m.marketName}
+                      </Text>
+                      {strategyMode === 'CRICKET_RUNS' ? (
+                        <Text style={[styles.marketSelectRuns, !mHasRuns && { color: Colors.textMuted }]}>
+                          {mHasRuns ? `Live: ${m.runsLine} runs` : 'Suspended'}
+                        </Text>
+                      ) : firstBack || firstLay ? (
+                        <Text style={styles.marketSelectOdds}>
+                          {m.runners?.[0]?.runnerName}: {firstBack ? firstBack.toFixed(2) : '-'} / {firstLay ? firstLay.toFixed(2) : '-'}
+                        </Text>
+                      ) : (
+                        <Text style={[styles.marketSelectRuns, { color: Colors.textMuted }]}>Suspended</Text>
+                      )}
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
           </View>
 
           {/* STEP 2: TRIGGER CONDITION */}
@@ -729,11 +966,29 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
 
                 {/* Target Runs Stepper */}
                 <View style={styles.stepperContainer}>
-                  <Text style={styles.subLabel}>TARGET RUNS LINE</Text>
+                  <View style={styles.cardHeaderRow}>
+                    <Text style={[styles.subLabel, { marginBottom: 0 }]}>TARGET RUNS LINE</Text>
+                    {liveSelectedRunsLine !== undefined && hasEditedRuns && (
+                      <TouchableOpacity
+                        style={styles.liveResetChip}
+                        onPress={() => {
+                          setHasEditedRuns(false);
+                          setTargetRuns(String(liveSelectedRunsLine));
+                        }}
+                      >
+                        <Text style={styles.liveResetChipText}>Use Live ({liveSelectedRunsLine})</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                   <View style={styles.stepperRow}>
                     <TouchableOpacity
                       style={styles.stepperBtn}
-                      onPress={() => setTargetRuns(String(Math.max(1, (parseInt(targetRuns, 10) || 48) - 1)))}
+                      onPress={() => {
+                        setHasEditedRuns(true);
+                        const parsed = parseInt(targetRuns, 10);
+                        const base = !isNaN(parsed) ? parsed : (liveSelectedRunsLine ?? 1);
+                        setTargetRuns(String(Math.max(1, base - 1)));
+                      }}
                     >
                       <Ionicons name="remove" size={18} color="#fff" />
                     </TouchableOpacity>
@@ -741,16 +996,24 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
                       <TextInput
                         style={styles.runsTextInput}
                         value={targetRuns}
-                        onChangeText={setTargetRuns}
+                        onChangeText={(txt) => {
+                          setHasEditedRuns(true);
+                          setTargetRuns(txt);
+                        }}
                         keyboardType="numeric"
-                        placeholder="48"
+                        placeholder="--"
                         placeholderTextColor={Colors.textMuted}
                       />
                       <Text style={styles.inputSubUnit}>Runs</Text>
                     </View>
                     <TouchableOpacity
                       style={styles.stepperBtn}
-                      onPress={() => setTargetRuns(String((parseInt(targetRuns, 10) || 48) + 1))}
+                      onPress={() => {
+                        setHasEditedRuns(true);
+                        const parsed = parseInt(targetRuns, 10);
+                        const base = !isNaN(parsed) ? parsed : (liveSelectedRunsLine ?? 0);
+                        setTargetRuns(String(base + 1));
+                      }}
                     >
                       <Ionicons name="add" size={18} color="#fff" />
                     </TouchableOpacity>
@@ -762,21 +1025,27 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
                 <View style={styles.yesNoButtonGroup}>
                   <TouchableOpacity
                     style={[styles.yesNoBtn, styles.yesBtn, fancySide === 'YES' && styles.yesBtnActive]}
-                    onPress={() => setFancySide('YES')}
+                    onPress={() => {
+                      setHasEditedRuns(false);
+                      setFancySide('YES');
+                    }}
                   >
                     <Ionicons name="trending-up" size={16} color={fancySide === 'YES' ? '#000' : Colors.profit} />
                     <Text style={[styles.yesNoText, fancySide === 'YES' && styles.yesNoTextActive]}>
-                      YES (OVER {targetRuns}.5)
+                      YES (OVER {targetRuns || liveSelectedRunsLine || '--'})
                     </Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
                     style={[styles.yesNoBtn, styles.noBtn, fancySide === 'NO' && styles.noBtnActive]}
-                    onPress={() => setFancySide('NO')}
+                    onPress={() => {
+                      setHasEditedRuns(false);
+                      setFancySide('NO');
+                    }}
                   >
                     <Ionicons name="trending-down" size={16} color={fancySide === 'NO' ? '#fff' : Colors.lay} />
                     <Text style={[styles.yesNoText, fancySide === 'NO' && styles.yesNoTextActive]}>
-                      NO (UNDER {targetRuns}.5)
+                      NO (UNDER {targetRuns || liveSelectedRunsLine || '--'})
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -785,27 +1054,31 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
               /* MATCH ODDS OR GOALS BUILDER */
               <View>
                 {/* Runners */}
-                <Text style={styles.subLabel}>SELECT SELECTION</Text>
+                <Text style={styles.subLabel}>
+                  {strategyMode === 'FOOTBALL_GOALS' ? 'SELECT GOAL LINE OPTION' : 'SELECT SELECTION'}
+                </Text>
                 <View style={styles.runnersRow}>
                   {runners.map((r) => {
                     const isSelected = selectedRunnerId === r.runnerId;
-                    const bestBack = r.back[0]?.price || '-';
-                    const bestLay = r.lay[0]?.price || '-';
+                    const bestBack = r.back[0]?.price;
+                    const bestLay = r.lay[0]?.price;
                     return (
                       <TouchableOpacity
                         key={r.runnerId}
                         style={[styles.runnerSelectBox, isSelected && styles.runnerSelectBoxActive]}
                         onPress={() => {
+                          setHasEditedOdds(false);
                           setSelectedRunnerId(r.runnerId);
-                          if (r.back[0]?.price) setTriggerOdds(r.back[0].price.toFixed(2));
+                          const liveP = betType === 'BACK' ? (bestBack ?? bestLay) : (bestLay ?? bestBack);
+                          setTriggerOdds(liveP && liveP >= 1.01 ? liveP.toFixed(2) : '');
                         }}
                       >
                         <Text style={[styles.runnerSelectName, isSelected && styles.runnerSelectNameActive]}>
                           {r.runnerName}
                         </Text>
                         <View style={styles.miniOddsRow}>
-                          <Text style={styles.miniBack}>B: {bestBack}</Text>
-                          <Text style={styles.miniLay}>L: {bestLay}</Text>
+                          <Text style={styles.miniBack}>B: {bestBack ? bestBack.toFixed(2) : '-'}</Text>
+                          <Text style={styles.miniLay}>L: {bestLay ? bestLay.toFixed(2) : '-'}</Text>
                         </View>
                       </TouchableOpacity>
                     );
@@ -817,7 +1090,10 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
                 <View style={styles.betTypeRow}>
                   <TouchableOpacity
                     style={[styles.betTypeBtn, styles.backBtn, betType === 'BACK' && styles.backBtnActive]}
-                    onPress={() => setBetType('BACK')}
+                    onPress={() => {
+                      setHasEditedOdds(false);
+                      setBetType('BACK');
+                    }}
                   >
                     <Text style={[styles.betTypeText, betType === 'BACK' && styles.betTypeTextActive]}>
                       BACK (Bet FOR)
@@ -825,7 +1101,10 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={[styles.betTypeBtn, styles.layBtn, betType === 'LAY' && styles.layBtnActive]}
-                    onPress={() => setBetType('LAY')}
+                    onPress={() => {
+                      setHasEditedOdds(false);
+                      setBetType('LAY');
+                    }}
                   >
                     <Text style={[styles.betTypeText, betType === 'LAY' && styles.betTypeTextActive]}>
                       LAY (Bet AGAINST)
@@ -854,12 +1133,26 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
                 </View>
 
                 <View style={styles.stepperContainer}>
-                  <Text style={styles.subLabel}>TRIGGER ODDS VALUE</Text>
+                  <View style={styles.cardHeaderRow}>
+                    <Text style={[styles.subLabel, { marginBottom: 0 }]}>TRIGGER ODDS VALUE</Text>
+                    {liveSelectedRunnerOdds && hasEditedOdds && (
+                      <TouchableOpacity
+                        style={styles.liveResetChip}
+                        onPress={() => {
+                          setHasEditedOdds(false);
+                          setTriggerOdds(liveSelectedRunnerOdds.toFixed(2));
+                        }}
+                      >
+                        <Text style={styles.liveResetChipText}>Use Live ({liveSelectedRunnerOdds.toFixed(2)})</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                   <View style={styles.stepperRow}>
                     <TouchableOpacity
                       style={styles.stepperBtn}
                       onPress={() => {
-                        const cur = parseFloat(triggerOdds) || 1.95;
+                        setHasEditedOdds(true);
+                        const cur = parseFloat(triggerOdds) || liveSelectedRunnerOdds || 1.95;
                         setTriggerOdds(Math.max(1.01, +(cur - 0.05).toFixed(2)).toFixed(2));
                       }}
                     >
@@ -869,9 +1162,12 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
                       <TextInput
                         style={styles.runsTextInput}
                         value={triggerOdds}
-                        onChangeText={setTriggerOdds}
+                        onChangeText={(txt) => {
+                          setHasEditedOdds(true);
+                          setTriggerOdds(txt);
+                        }}
                         keyboardType="numeric"
-                        placeholder="1.95"
+                        placeholder={liveSelectedRunnerOdds ? liveSelectedRunnerOdds.toFixed(2) : '--'}
                         placeholderTextColor={Colors.textMuted}
                       />
                       <Text style={styles.inputSubUnit}>Odds</Text>
@@ -879,7 +1175,8 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
                     <TouchableOpacity
                       style={styles.stepperBtn}
                       onPress={() => {
-                        const cur = parseFloat(triggerOdds) || 1.95;
+                        setHasEditedOdds(true);
+                        const cur = parseFloat(triggerOdds) || liveSelectedRunnerOdds || 1.95;
                         setTriggerOdds((cur + 0.05).toFixed(2));
                       }}
                     >
@@ -1197,9 +1494,9 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
               ) : strategyMode === 'CRICKET_RUNS' ? (
                 `⚡ When "${selectedMarket?.marketName || 'Runs Market'}" reaches ${runsCondition} ${targetRuns} runs in ${selectedEvent?.eventName}, immediately place a ₹${stakeAmount} bet on ${fancySide}!`
               ) : strategyMode === 'FOOTBALL_GOALS' ? (
-                `⚡ When "${selectedRunner?.runnerName || 'Goals Option'}" odds reach ${oddsOperator} ${triggerOdds} in ${selectedEvent?.eventName}, immediately stake ₹${stakeAmount} on ${betType}${autoCashoutAttached ? ` with Auto-Cashout at +${targetProfitPercent}% TP / -${stopLossPercent}% SL` : ''} • TTL ${orderTtlSeconds}s • Slippage ${maxSlippageTicks}T (min ${calculateAcceptableOdds(parseFloat(triggerOdds) || 2.0, betType, maxSlippageTicks).toFixed(2)})!`
+                `⚡ When "${selectedRunner?.runnerName || 'Goals Option'}" odds reach ${oddsOperator} ${triggerOdds || '--'} in ${selectedEvent?.eventName || 'Match'}, immediately stake ₹${stakeAmount} on ${betType}${autoCashoutAttached ? ` with Auto-Cashout at +${targetProfitPercent}% TP / -${stopLossPercent}% SL` : ''}${orderTtlEnabled ? ` • TTL ${orderTtlSeconds}s` : ''}${slippageToleranceEnabled ? ` • Slippage ${maxSlippageTicks}T (min ${calculateAcceptableOdds(parseFloat(triggerOdds) || 2.0, betType, maxSlippageTicks).toFixed(2)})` : ''}!`
               ) : (
-                `⚡ When "${selectedRunner?.runnerName || 'Selection'}" odds reach ${oddsOperator} ${triggerOdds}, immediately stake ₹${stakeAmount} on ${betType}${autoCashoutAttached ? ` with Auto-Cashout at +${targetProfitPercent}% TP` : ''} • TTL ${orderTtlSeconds}s • Slippage ${maxSlippageTicks}T (min ${calculateAcceptableOdds(parseFloat(triggerOdds) || 2.0, betType, maxSlippageTicks).toFixed(2)})!`
+                `⚡ When "${selectedRunner?.runnerName || 'Selection'}" odds reach ${oddsOperator} ${triggerOdds || '--'}, immediately stake ₹${stakeAmount} on ${betType}${autoCashoutAttached ? ` with Auto-Cashout at +${targetProfitPercent}% TP` : ''}${orderTtlEnabled ? ` • TTL ${orderTtlSeconds}s` : ''}${slippageToleranceEnabled ? ` • Slippage ${maxSlippageTicks}T (min ${calculateAcceptableOdds(parseFloat(triggerOdds) || 2.0, betType, maxSlippageTicks).toFixed(2)})` : ''}!`
               )}
             </Text>
           </View>
@@ -2224,5 +2521,64 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '900',
     letterSpacing: 0.3,
+  },
+  marketLoadingBox: {
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.surfaceBorder,
+    borderRadius: 8,
+    padding: 12,
+  },
+  marketEmptyText: {
+    color: Colors.textMuted,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  syncMarketsBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: Colors.primary,
+    backgroundColor: 'rgba(0, 229, 255, 0.1)',
+  },
+  syncMarketsBtnText: {
+    color: Colors.primary,
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  liveLineSuspended: {
+    backgroundColor: 'rgba(156, 163, 175, 0.15)',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  liveLineSuspendedText: {
+    color: Colors.textMuted,
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  marketSelectOdds: {
+    color: '#38bdf8',
+    fontSize: 10,
+    marginTop: 2,
+    fontWeight: '700',
+  },
+  liveResetChip: {
+    backgroundColor: 'rgba(0, 229, 255, 0.15)',
+    borderWidth: 1,
+    borderColor: Colors.primary,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  liveResetChipText: {
+    color: Colors.primary,
+    fontSize: 9.5,
+    fontWeight: '800',
   },
 });
