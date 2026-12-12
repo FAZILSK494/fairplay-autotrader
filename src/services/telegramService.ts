@@ -204,13 +204,13 @@ class TelegramService {
     const modeTag = data.isSimulated ? '🧪 <b>SIMULATION</b>' : '🔴 <b>LIVE EXCHANGE</b>';
     const sign = data.pnl >= 0 ? '+' : '';
     const text = 
-      `💎 <b>ZERO-FEE COUNTER-HEDGE EXECUTED</b>\n\n` +
+      `💎 <b>DIRECT EQUALIZING HEDGE EXECUTED</b>\n\n` +
       `<b>Mode:</b> ${modeTag}\n` +
       `🏆 <b>Match:</b> ${data.eventName}\n` +
-      `🎯 <b>Counter-Bet:</b> ${data.counterBetType} <b>${data.runnerName}</b> @ ${data.counterOdds.toFixed(2)}\n` +
-      `💵 <b>Counter Stake:</b> ₹${data.counterStake.toLocaleString('en-IN')}\n` +
-      `📈 <b>Locked Net P&L:</b> <b>${sign}₹${data.pnl.toFixed(2)}</b>\n` +
-      `🎉 <b>Exchange Fee Saved:</b> ₹${data.feeSaved.toFixed(2)} (Bypassed King18 3% Haircut)\n` +
+      `🎯 <b>Equalizing Bet:</b> ${data.counterBetType} <b>${data.runnerName}</b> @ ${data.counterOdds.toFixed(2)}\n` +
+      `💵 <b>Equalizing Stake:</b> ₹${data.counterStake.toLocaleString('en-IN')}\n` +
+      `📈 <b>Equalized Net P&L:</b> <b>${sign}₹${data.pnl.toFixed(2)}</b>\n` +
+      `⚖️ <b>Book Status:</b> Equalized Across Outcomes\n` +
       `⏱️ <i>${new Date().toLocaleTimeString()}</i>`;
 
     await this.sendMessage(text);

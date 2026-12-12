@@ -225,7 +225,7 @@ export const ActivePositionCard: React.FC<PositionCardProps> = ({
             </Text>
             <Text style={styles.autoCashoutSub}>
               {position.autoCashoutEnabled 
-                ? `${position.trailingStopLossEnabled ? 'Ratchets SL to 0% at +15%, and trails at +30% • ' : ''}${isZeroFeeHedge ? '💎 Zero-Fee Counter-Hedge' : '⚡ Speed Cash (3% Fee)'}`
+                ? `${position.trailingStopLossEnabled ? 'Ratchets SL to 0% at +15%, and trails at +30% • ' : ''}${isZeroFeeHedge ? '💎 Direct Equalizing Hedge' : '⚡ Fairplay Cashout (Equalize)'}`
                 : 'Tap to configure automated profit lock & stop loss'}
             </Text>
           </View>
@@ -282,15 +282,15 @@ export const ActivePositionCard: React.FC<PositionCardProps> = ({
             <Ionicons name={isZeroFeeHedge ? "diamond" : "flash"} size={15} color="#fff" />
             <View style={styles.cashoutBtnCol}>
               <Text style={styles.cashoutBtnText}>
-                {isZeroFeeHedge ? '💎 ZERO-FEE HEDGE' : (position.isRealExchangeRisk ? 'EXCHANGE CASHOUT' : 'CASHOUT')} : {isProfit ? '+' : ''}₹{position.pnl.toFixed(2)}
+                {isZeroFeeHedge ? '💎 DIRECT HEDGE' : (position.isRealExchangeRisk ? 'FAIRPLAY CASHOUT' : 'CASHOUT')} : {isProfit ? '+' : ''}₹{position.pnl.toFixed(2)}
               </Text>
               <Text style={styles.cashoutSubText}>
-                Return to Balance: ₹{position.currentCashoutValue.toFixed(2)} {isZeroFeeHedge ? '(Saves 3% Haircut)' : (position.isRealExchangeRisk ? '(Matched Risk)' : `(Liability ₹${liability} + P&L)`)}
+                Return to Balance: ₹{position.currentCashoutValue.toFixed(2)} {isZeroFeeHedge ? '(Equalized Hedge)' : (position.isRealExchangeRisk ? '(Book Set Equalized)' : `(Liability ₹${liability} + P&L)`)}
               </Text>
             </View>
           </TouchableOpacity>
 
-          {/* Quick Counter-Hedge Button if currently on Speed Cashout & in profit */}
+          {/* Quick Direct Equalizing Hedge Button */}
           {!isZeroFeeHedge && isProfit && onZeroFeeHedge && (
             <TouchableOpacity 
               style={styles.zeroFeeQuickBtn}
@@ -298,7 +298,7 @@ export const ActivePositionCard: React.FC<PositionCardProps> = ({
               activeOpacity={0.8}
             >
               <Ionicons name="diamond-outline" size={13} color="#38bdf8" />
-              <Text style={styles.zeroFeeQuickText}>HEDGE (0% FEE)</Text>
+              <Text style={styles.zeroFeeQuickText}>DIRECT HEDGE</Text>
             </TouchableOpacity>
           )}
         </View>

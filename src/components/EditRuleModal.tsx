@@ -42,7 +42,9 @@ export const EditRuleModal: React.FC<EditRuleModalProps> = ({
   const [targetProfitPercent, setTargetProfitPercent] = useState<string>(String(rule?.targetProfitPercent || 25));
   const [stopLossPercent, setStopLossPercent] = useState<string>(String(rule?.stopLossPercent || 15));
   const [trailingStopLossEnabled, setTrailingStopLossEnabled] = useState<boolean>(rule?.trailingStopLossEnabled ?? false);
-  const [cashoutMethod, setCashoutMethod] = useState<CashoutMethod>(rule?.cashoutMethod || 'SPEED_CASHOUT');
+  const [cashoutMethod, setCashoutMethod] = useState<CashoutMethod>(
+    rule?.cashoutMethod === 'ZERO_FEE_HEDGE' ? 'ZERO_FEE_HEDGE' : 'FAIRPLAY_CASHOUT'
+  );
 
   const autoCashoutAttached = takeProfitEnabled || stopLossEnabled;
 
@@ -64,7 +66,7 @@ export const EditRuleModal: React.FC<EditRuleModalProps> = ({
       setTargetProfitPercent(String(rule.targetProfitPercent || 25));
       setStopLossPercent(String(rule.stopLossPercent || 15));
       setTrailingStopLossEnabled(rule.trailingStopLossEnabled ?? false);
-      setCashoutMethod(rule.cashoutMethod || 'SPEED_CASHOUT');
+      setCashoutMethod(rule.cashoutMethod === 'ZERO_FEE_HEDGE' ? 'ZERO_FEE_HEDGE' : 'FAIRPLAY_CASHOUT');
       setOrderTtlEnabled(rule.orderTtlEnabled ?? true);
       setOrderTtlSeconds(rule.orderTtlSeconds || 6);
       setSlippageToleranceEnabled(rule.slippageToleranceEnabled ?? false);
@@ -424,12 +426,12 @@ export const EditRuleModal: React.FC<EditRuleModalProps> = ({
                   <Text style={styles.methodSelectLabel}>CASHOUT METHOD</Text>
                   <View style={styles.methodChips}>
                     <TouchableOpacity
-                      style={[styles.methodChip, cashoutMethod === 'SPEED_CASHOUT' && styles.methodChipActive]}
-                      onPress={() => setCashoutMethod('SPEED_CASHOUT')}
+                      style={[styles.methodChip, cashoutMethod !== 'ZERO_FEE_HEDGE' && styles.methodChipActive]}
+                      onPress={() => setCashoutMethod('FAIRPLAY_CASHOUT')}
                     >
-                      <Ionicons name="flash" size={11} color={cashoutMethod === 'SPEED_CASHOUT' ? '#ffcc00' : '#8a796b'} />
-                      <Text style={[styles.methodChipText, cashoutMethod === 'SPEED_CASHOUT' && styles.methodChipTextActive]}>
-                        SPEED (3% Fee)
+                      <Ionicons name="flash" size={11} color={cashoutMethod !== 'ZERO_FEE_HEDGE' ? '#ffcc00' : '#8a796b'} />
+                      <Text style={[styles.methodChipText, cashoutMethod !== 'ZERO_FEE_HEDGE' && styles.methodChipTextActive]}>
+                        FAIRPLAY CASHOUT
                       </Text>
                     </TouchableOpacity>
 
@@ -439,7 +441,7 @@ export const EditRuleModal: React.FC<EditRuleModalProps> = ({
                     >
                       <Ionicons name="diamond" size={11} color={cashoutMethod === 'ZERO_FEE_HEDGE' ? '#38bdf8' : '#8a796b'} />
                       <Text style={[styles.methodChipText, cashoutMethod === 'ZERO_FEE_HEDGE' && { color: '#38bdf8', fontWeight: '900' }]}>
-                        💎 ZERO-FEE HEDGE
+                        💎 DIRECT HEDGE
                       </Text>
                     </TouchableOpacity>
                   </View>

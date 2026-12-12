@@ -3,7 +3,7 @@ export type BetType = 'BACK' | 'LAY';
 export type ConditionOperator = '>=' | '<=' | 'BETWEEN' | '==';
 export type StakeType = 'FIXED' | 'PERCENT_BALANCE' | 'KELLY';
 export type MarketCategory = 'MATCH_ODDS' | 'BOOKMAKER' | 'CRICKET_RUNS' | 'FOOTBALL_GOALS';
-export type CashoutMethod = 'SPEED_CASHOUT' | 'ZERO_FEE_HEDGE';
+export type CashoutMethod = 'FAIRPLAY_CASHOUT' | 'ZERO_FEE_HEDGE' | 'SPEED_CASHOUT';
 
 export interface Sport {
   id: string;
@@ -152,8 +152,14 @@ export interface ActivePosition {
   lossPercent?: number;                 // Progress towards liability loss: (netPnl / liability) * 100
   currentOdds: number;
   currentCashoutValue: number;          // Total amount returned to balance upon cashout
-  realCashoutPnl: number;               // Exact Net PnL displayed on King18/MacBook365 Cashout button
-  turboCashoutValue?: number;           // King18 Speed Cash with 3% fee (min(PA, PB) * 0.97)
+  realCashoutPnl: number;               // Exact Net PnL displayed on Fairplay Cashout button
+  turboCashoutValue?: number;           // Legacy field kept equal to currentCashoutValue
+  cashoutOfferRunnerId?: string;        // Server or computed equalizing runnerId
+  cashoutOfferRunnerName?: string;      // Server or computed equalizing runnerName
+  cashoutOfferSide?: BetType;           // Equalizing side (BACK or LAY)
+  cashoutOfferOdds?: number;            // Equalizing odds used for cashout
+  cashoutOfferStake?: number;           // Equalizing stake (totalSize) used for cashout
+  cashoutOfferUpdatedAt?: number;       // Timestamp of last justGetOffer sync
   pnl: number;
   pnlPercent: number;
   takeProfitEnabled?: boolean;          // Independent toggle for Take Profit

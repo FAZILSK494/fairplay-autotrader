@@ -18,7 +18,7 @@ export const AutoCashoutScreen: React.FC<AutoCashoutProps> = ({
   const [globalTp, setGlobalTp] = useState('25');
   const [globalSl, setGlobalSl] = useState('15');
   const [trailingStop, setTrailingStop] = useState(false);
-  const [cashoutMode, setCashoutMode] = useState<'SPEED' | 'HEDGE'>('SPEED');
+  const [cashoutMode, setCashoutMode] = useState<'FAIRPLAY' | 'HEDGE'>('FAIRPLAY');
 
   const totalPnl = positions.reduce((acc, p) => acc + p.pnl, 0);
 
@@ -88,11 +88,11 @@ export const AutoCashoutScreen: React.FC<AutoCashoutProps> = ({
           <Text style={styles.modeLabel}>CASHOUT EXECUTION METHOD</Text>
           <View style={styles.modeTabs}>
             <TouchableOpacity
-              style={[styles.modeTab, cashoutMode === 'SPEED' && styles.modeTabActive]}
-              onPress={() => setCashoutMode('SPEED')}
+              style={[styles.modeTab, cashoutMode === 'FAIRPLAY' && styles.modeTabActive]}
+              onPress={() => setCashoutMode('FAIRPLAY')}
             >
-              <Text style={[styles.modeTabText, cashoutMode === 'SPEED' && styles.modeTabTextActive]}>
-                SPEED CASHOUT (3% Fee)
+              <Text style={[styles.modeTabText, cashoutMode === 'FAIRPLAY' && styles.modeTabTextActive]}>
+                FAIRPLAY CASHOUT (Equalize)
               </Text>
             </TouchableOpacity>
 
@@ -101,7 +101,7 @@ export const AutoCashoutScreen: React.FC<AutoCashoutProps> = ({
               onPress={() => setCashoutMode('HEDGE')}
             >
               <Text style={[styles.modeTabText, cashoutMode === 'HEDGE' && styles.modeTabTextActive]}>
-                💎 ZERO-FEE HEDGE (0% Fee)
+                💎 DIRECT EQUALIZE HEDGE
               </Text>
             </TouchableOpacity>
           </View>

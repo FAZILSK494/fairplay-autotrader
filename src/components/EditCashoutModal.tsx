@@ -41,7 +41,9 @@ export const EditCashoutModal: React.FC<EditCashoutModalProps> = ({
   const [stopLossPercent, setStopLossPercent] = useState<string>(String(position?.stopLossPercent || 15));
   const [trailingStopLossEnabled, setTrailingStopLossEnabled] = useState<boolean>(position?.trailingStopLossEnabled ?? false);
   const [trailingDistancePercent, setTrailingDistancePercent] = useState<string>(String(position?.trailingDistancePercent || 15));
-  const [cashoutMethod, setCashoutMethod] = useState<CashoutMethod>(position?.cashoutMethod || 'SPEED_CASHOUT');
+  const [cashoutMethod, setCashoutMethod] = useState<CashoutMethod>(
+    position?.cashoutMethod === 'ZERO_FEE_HEDGE' ? 'ZERO_FEE_HEDGE' : 'FAIRPLAY_CASHOUT'
+  );
 
   const autoCashoutEnabled = takeProfitEnabled || stopLossEnabled;
 
@@ -53,7 +55,7 @@ export const EditCashoutModal: React.FC<EditCashoutModalProps> = ({
       setStopLossPercent(String(position.stopLossPercent || 15));
       setTrailingStopLossEnabled(position.trailingStopLossEnabled ?? false);
       setTrailingDistancePercent(String(position.trailingDistancePercent || 15));
-      setCashoutMethod(position.cashoutMethod || 'SPEED_CASHOUT');
+      setCashoutMethod(position.cashoutMethod === 'ZERO_FEE_HEDGE' ? 'ZERO_FEE_HEDGE' : 'FAIRPLAY_CASHOUT');
     }
   }, [position]);
 
@@ -326,12 +328,12 @@ export const EditCashoutModal: React.FC<EditCashoutModalProps> = ({
                   <Text style={styles.methodTitle}>EXECUTION METHOD</Text>
                   <View style={styles.methodRow}>
                     <TouchableOpacity
-                      style={[styles.methodBtn, cashoutMethod === 'SPEED_CASHOUT' && styles.methodBtnActive]}
-                      onPress={() => setCashoutMethod('SPEED_CASHOUT')}
+                      style={[styles.methodBtn, cashoutMethod !== 'ZERO_FEE_HEDGE' && styles.methodBtnActive]}
+                      onPress={() => setCashoutMethod('FAIRPLAY_CASHOUT')}
                     >
-                      <Ionicons name="flash" size={13} color={cashoutMethod === 'SPEED_CASHOUT' ? '#ffcc00' : '#8a796b'} />
-                      <Text style={[styles.methodBtnText, cashoutMethod === 'SPEED_CASHOUT' && styles.methodBtnTextActive]}>
-                        SPEED CASHOUT (3% Fee)
+                      <Ionicons name="flash" size={13} color={cashoutMethod !== 'ZERO_FEE_HEDGE' ? '#ffcc00' : '#8a796b'} />
+                      <Text style={[styles.methodBtnText, cashoutMethod !== 'ZERO_FEE_HEDGE' && styles.methodBtnTextActive]}>
+                        FAIRPLAY CASHOUT
                       </Text>
                     </TouchableOpacity>
 
@@ -341,7 +343,7 @@ export const EditCashoutModal: React.FC<EditCashoutModalProps> = ({
                     >
                       <Ionicons name="diamond" size={13} color={cashoutMethod === 'ZERO_FEE_HEDGE' ? '#38bdf8' : '#8a796b'} />
                       <Text style={[styles.methodBtnText, cashoutMethod === 'ZERO_FEE_HEDGE' && { color: '#38bdf8', fontWeight: '900' }]}>
-                        💎 ZERO-FEE HEDGE (0% Fee)
+                        💎 DIRECT HEDGE
                       </Text>
                     </TouchableOpacity>
                   </View>

@@ -50,6 +50,153 @@ export function calculateAcceptableOdds(
   return current;
 }
 
+export interface TwoRunnerCashoutInputs {
+  pa: number;
+  pb: number;
+  runnerAId: string;
+  runnerAName: string;
+  runnerBId: string;
+  runnerBName: string;
+  bestBackA: number | null;
+  bestLayA: number | null;
+  bestBackB: number | null;
+  bestLayB: number | null;
+}
+
+export interface EqualizeCashoutResult {
+  canCashout: boolean;
+  alreadyEqualized: boolean;
+  bestPnl: number;
+  actionRunnerId?: string;
+  actionRunnerName?: string;
+  actionBetType?: 'BACK' | 'LAY';
+  actionOdds?: number;
+  actionStake: number;
+}
+
+export function computeTwoRunnerCashout(input: TwoRunnerCashoutInputs): EqualizeCashoutResult {
+  const {
+    pa,
+    pb,
+    runnerAId,
+    runnerAName,
+    runnerBId,
+    runnerBName,
+    bestBackA,
+    bestLayA,
+    bestBackB,
+    bestLayB,
+  } = input;
+
+  const cs = Math.abs(pb - pa);
+  if (cs <= 0.01) {
+    return {
+      canCashout: true,
+      alreadyEqualized: true,
+      bestPnl: +pa.toFixed(2),
+      actionStake: 0,
+    };
+  }
+
+  interface Candidate {
+    runnerId: string;
+    runnerName: string;
+    betType: 'BACK' | 'LAY';
+    odds: number;
+    stake: number;
+    equalizedPnl: number;
+  }
+
+  const candidates: Candidate[] = [];
+
+  if (pa < pb) {
+    if (bestBackA && bestBackA >= 1.01) {
+      const stake = +(cs / bestBackA).toFixed(2);
+      if (stake > 0) {
+        const newPA = pa + stake * (bestBackA - 1);
+        const newPB = pb - stake;
+        candidates.push({
+          runnerId: runnerAId,
+          runnerName: runnerAName,
+          betType: 'BACK',
+          odds: bestBackA,
+          stake,
+          equalizedPnl: Math.min(newPA, newPB),
+        });
+      }
+    }
+    if (bestLayB && bestLayB >= 1.01) {
+      const stake = +(cs / bestLayB).toFixed(2);
+      if (stake > 0) {
+        const newPA = pa + stake;
+        const newPB = pb - stake * (bestLayB - 1);
+        candidates.push({
+          runnerId: runnerBId,
+          runnerName: runnerBName,
+          betType: 'LAY',
+          odds: bestLayB,
+          stake,
+          equalizedPnl: Math.min(newPA, newPB),
+        });
+      }
+    }
+  } else {
+    if (bestLayA && bestLayA >= 1.01) {
+      const stake = +(cs / bestLayA).toFixed(2);
+      if (stake > 0) {
+        const newPA = pa - stake * (bestLayA - 1);
+        const newPB = pb + stake;
+        candidates.push({
+          runnerId: runnerAId,
+          runnerName: runnerAName,
+          betType: 'LAY',
+          odds: bestLayA,
+          stake,
+          equalizedPnl: Math.min(newPA, newPB),
+        });
+      }
+    }
+    if (bestBackB && bestBackB >= 1.01) {
+      const stake = +(cs / bestBackB).toFixed(2);
+      if (stake > 0) {
+        const newPA = pa - stake;
+        const newPB = pb + stake * (bestBackB - 1);
+        candidates.push({
+          runnerId: runnerBId,
+          runnerName: runnerBName,
+          betType: 'BACK',
+          odds: bestBackB,
+          stake,
+          equalizedPnl: Math.min(newPA, newPB),
+        });
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    return {
+      canCashout: false,
+      alreadyEqualized: false,
+      bestPnl: 0,
+      actionStake: 0,
+    };
+  }
+
+  candidates.sort((a, b) => b.equalizedPnl - a.equalizedPnl);
+  const best = candidates[0];
+
+  return {
+    canCashout: true,
+    alreadyEqualized: false,
+    bestPnl: +best.equalizedPnl.toFixed(2),
+    actionRunnerId: best.runnerId,
+    actionRunnerName: best.runnerName,
+    actionBetType: best.betType,
+    actionOdds: best.odds,
+    actionStake: best.stake,
+  };
+}
+
 class BotEngine {
   private rules: AutoStakeRule[] = [];
   private positions: ActivePosition[] = [];
@@ -77,6 +224,7 @@ class BotEngine {
   private proGuards: ProRiskGuardsConfig = defaultProRiskGuardsConfig;
   private tickCount: number = 0;
   private isPlacingBet: boolean = false;
+  private isTickRunning: boolean = false;
   private appMode: 'AUTO' | 'REALTIME' = 'AUTO';
 
   constructor() {
@@ -319,7 +467,7 @@ class BotEngine {
     }
   }
 
-  // Sync real open orders and live exchange userRisk (PA & PB) from King18 reporting API
+  // Sync real open orders, live exchange userRisk (PA & PB), and Fairplay cashout offers
   async syncRealPositionsAndRisk() {
     if (!this.wallet.isLoggedIn || !this.wallet.jwtToken || this.wallet.isSimulationMode) return;
 
@@ -331,8 +479,17 @@ class BotEngine {
       const ordersRes = await macbookApi.getOpenOrders(this.wallet.jwtToken, undefined, undefined, this.wallet.aid);
       const openOrders = ordersRes.orders || [];
 
-      // 2. Query Fairplay / King18 risk-management API for each active event
+      // 2. Query Fairplay /exposure/pnl and /exchange/order/cashout?justGetOffer=true
       const eventIds = Array.from(new Set(livePositions.map((p) => p.eventId)));
+      const marketIds = Array.from(new Set(livePositions.map((p) => p.marketId)));
+      const offerByMarket = new Map<string, Awaited<ReturnType<typeof macbookApi.getCashoutOffer>>>();
+      await Promise.all(
+        marketIds.map(async (mId) => {
+          const offerRes = await macbookApi.getCashoutOffer(mId, this.wallet.jwtToken, this.wallet.aid);
+          offerByMarket.set(mId, offerRes);
+        })
+      );
+
       let updatedAny = false;
 
       for (const eventId of eventIds) {
@@ -341,6 +498,20 @@ class BotEngine {
 
         const evtPositions = livePositions.filter((p) => p.eventId === eventId);
         for (const pos of evtPositions) {
+          const offerRes = offerByMarket.get(pos.marketId);
+          if (offerRes?.success && offerRes.offer) {
+            pos.cashoutOfferRunnerId = offerRes.offer.runnerId;
+            pos.cashoutOfferRunnerName = offerRes.offer.runnerName;
+            pos.cashoutOfferSide = offerRes.offer.side;
+            pos.cashoutOfferOdds = offerRes.offer.price;
+            pos.cashoutOfferStake = offerRes.offer.stake;
+            pos.cashoutOfferUpdatedAt = Date.now();
+            updatedAny = true;
+          } else if (pos.cashoutOfferUpdatedAt && Date.now() - pos.cashoutOfferUpdatedAt > 20000) {
+            pos.cashoutOfferUpdatedAt = undefined;
+            updatedAny = true;
+          }
+
           // Market key can be `${marketId}:${marketName}` or `${marketId}`
           const matchingKey = Object.keys(exposureMap).find(
             (k) => k === pos.marketId || k.startsWith(`${pos.marketId}:`) || k.includes(pos.marketId)
@@ -354,8 +525,18 @@ class BotEngine {
               const rMap = new Map(
                 exposureList.map((item: any) => [String(item.runnerId), Number(item.userRisk) || 0])
               );
-              const pa = Number(rMap.get(String(mkt.runners[0].runnerId)) ?? 0);
-              const pb = Number(rMap.get(String(mkt.runners[1].runnerId)) ?? 0);
+              const pa =
+                mkt.runners.length === 2
+                  ? Number(rMap.get(String(mkt.runners[0].runnerId)) ?? 0)
+                  : Number(rMap.get(String(pos.runnerId)) ?? 0);
+              const pb =
+                mkt.runners.length === 2
+                  ? Number(rMap.get(String(mkt.runners[1].runnerId)) ?? 0)
+                  : Math.min(
+                      ...mkt.runners
+                        .filter((r) => String(r.runnerId) !== String(pos.runnerId))
+                        .map((r) => Number(rMap.get(String(r.runnerId)) ?? 0))
+                    );
 
               if (pa !== 0 || pb !== 0) {
                 pos.isRealExchangeRisk = true;
@@ -370,7 +551,7 @@ class BotEngine {
 
           // If no userRisk exposure was returned, check if an open/unmatched order exists
           const hasOpenOrder = openOrders.some((o: any) => String(o.marketId) === String(pos.marketId));
-          if (!hasOpenOrder && ordersRes.success) {
+          if (!hasOpenOrder && ordersRes.success && riskRes.success) {
             // No risk and no open orders found on exchange for this market
             if (!pos.noExchangeBetFound) {
               pos.noExchangeBetFound = true;
@@ -428,14 +609,24 @@ class BotEngine {
     }
   }
 
-  // Targeted Single-Market Sniping: queries only the active watched matches instead of downloading all matches
+  // Targeted Single-Market Sniping: queries watched matches AND active open positions (so sub-markets stay live)
   async fetchTargetedMarkets() {
     const activeRules = this.rules.filter((r) => r.enabled && r.status === 'WATCHING');
-    if (activeRules.length === 0) return;
+    const activePositions = this.positions;
+    if (activeRules.length === 0 && activePositions.length === 0) return;
 
     const targetEvents = new Map<string, { sportId: string; eventName: string }>();
     for (const r of activeRules) {
       targetEvents.set(r.eventId, { sportId: r.sportId || '4', eventName: r.eventName });
+    }
+    for (const p of activePositions) {
+      if (!targetEvents.has(p.eventId)) {
+        const knownEvt = this.events.find((e) => e.eventId === p.eventId);
+        targetEvents.set(p.eventId, {
+          sportId: knownEvt?.sportId || '4',
+          eventName: p.eventName,
+        });
+      }
     }
 
     try {
@@ -770,51 +961,55 @@ class BotEngine {
 
   // Core Evaluation Tick
   private async tick() {
-    this.tickCount++;
+    if (this.isTickRunning) return;
+    this.isTickRunning = true;
 
-    // 1. Auto-Pause When Idle: Sleep mode when no rules are watching and no open positions
-    const isIdle = this.isEngineIdle();
-    if (this.stealthConfig.autoPauseWhenIdle && isIdle) {
-      // Deep Sleep: Avoid hitting any APIs when idle!
-      this.notify();
-      return;
-    }
+    try {
+      this.tickCount++;
 
-    // 2. Fetch live odds / markets:
-    // If targetedMarketOnly is enabled and active rules exist, query ONLY the watched match!
-    const activeWatchingRules = this.rules.filter((r) => r.enabled && r.status === 'WATCHING');
-    if (this.stealthConfig.targetedMarketOnly && activeWatchingRules.length > 0) {
-      // Targeted Single-Market Sniping (1 request instead of entire sports catalog)
-      await this.fetchTargetedMarkets();
-    } else {
-      // Normal full catalog poll every 5 ticks
-      if (this.tickCount % 5 === 0) {
+      // 1. Auto-Pause When Idle: Sleep mode when no rules are watching and no open positions
+      const isIdle = this.isEngineIdle();
+      if (this.stealthConfig.autoPauseWhenIdle && isIdle) {
+        // Deep Sleep: Avoid hitting any APIs when idle!
+        this.notify();
+        return;
+      }
+
+      // 2. Fetch live odds / markets:
+      // Query targeted event markets whenever watching rules OR open positions exist (keeps Bookmaker / Goals odds live!)
+      const activeWatchingRules = this.rules.filter((r) => r.enabled && r.status === 'WATCHING');
+      const hasOpenPositions = this.positions.length > 0;
+      if ((this.stealthConfig.targetedMarketOnly && activeWatchingRules.length > 0) || hasOpenPositions) {
+        await this.fetchTargetedMarkets();
+      } else if (this.tickCount % 5 === 0) {
         this.fetchRealLiveEvents();
       }
+
+      // Periodic session heartbeat & balance check (detects auto-logout when opened in another browser)
+      if (this.tickCount % 5 === 0 && this.wallet.isLoggedIn && this.wallet.jwtToken) {
+        this.checkSessionAndBalance();
+      }
+
+      // Sync real exchange userRisk, open orders, and justGetOffer cashout offers when open live positions exist
+      if (hasOpenPositions && this.wallet.isLoggedIn && this.wallet.jwtToken && !this.wallet.isSimulationMode) {
+        await this.syncRealPositionsAndRisk();
+      }
+
+      // 1. Simulate micro-fluctuations in live odds and runs lines
+      this.updateMarketTicks();
+
+      if (!this.isRunning) return;
+
+      // 2. Evaluate Auto-Staking Rules (Match Odds, Cricket Runs, and Football Goals)
+      await this.evaluateStakingRules();
+
+      // 3. Evaluate Auto-Cashout for active positions
+      await this.evaluateCashoutPositions();
+
+      this.notify();
+    } finally {
+      this.isTickRunning = false;
     }
-
-    // Periodic session heartbeat & balance check (detects auto-logout when opened in another browser)
-    if (this.tickCount % 5 === 0 && this.wallet.isLoggedIn && this.wallet.jwtToken) {
-      this.checkSessionAndBalance();
-    }
-
-    // Periodic synchronization of real exchange userRisk & open orders
-    if (this.tickCount % 3 === 0 && this.wallet.isLoggedIn && this.wallet.jwtToken && !this.wallet.isSimulationMode) {
-      this.syncRealPositionsAndRisk();
-    }
-
-    // 1. Simulate micro-fluctuations in live odds and runs lines
-    this.updateMarketTicks();
-
-    if (!this.isRunning) return;
-
-    // 2. Evaluate Auto-Staking Rules (Match Odds, Cricket Runs, and Football Goals)
-    await this.evaluateStakingRules();
-
-    // 3. Evaluate Auto-Cashout for active positions
-    await this.evaluateCashoutPositions();
-
-    this.notify();
   }
 
   // Fluctuate odds and runs slightly to simulate live match action for paper simulated events only
@@ -1225,7 +1420,7 @@ class BotEngine {
         trailingDistancePercent: rule.trailingDistancePercent ?? 15,
         highestPnlPercentReached: 0,
         dynamicStopLossPercent: undefined,
-        cashoutMethod: rule.cashoutMethod || 'SPEED_CASHOUT',
+        cashoutMethod: rule.cashoutMethod || 'FAIRPLAY_CASHOUT',
         isSimulated: rule.isSimulated,
         placedTime: Date.now(),
         isRealExchangeRisk: !rule.isSimulated,
@@ -1454,7 +1649,7 @@ class BotEngine {
       trailingStopLossEnabled: false,
       trailingDistancePercent: 15,
       highestPnlPercentReached: 0,
-      cashoutMethod: payload.cashoutMethod || 'SPEED_CASHOUT',
+      cashoutMethod: payload.cashoutMethod || 'FAIRPLAY_CASHOUT',
       isSimulated: this.wallet.isSimulationMode,
       placedTime: Date.now(),
       isRealExchangeRisk: !this.wallet.isSimulationMode,
@@ -1503,8 +1698,10 @@ class BotEngine {
     };
   }
 
-  // Exact King18 / Betfair Two-Runner Cashout Algorithm (Hs function)
+  // Exact Fairplay Two-Runner & Multi-Runner Equalizing Cashout (Book Set) Calculation
   calculateCashoutForPosition(pos: ActivePosition): {
+    canCashout: boolean;
+    alreadyEqualized: boolean;
     pnl: number;
     pnlPercent: number;
     cashoutValue: number;
@@ -1513,6 +1710,11 @@ class BotEngine {
     profitPercent: number;
     lossPercent: number;
     potentialProfit: number;
+    actionRunnerId?: string;
+    actionRunnerName?: string;
+    actionBetType?: 'BACK' | 'LAY';
+    actionOdds?: number;
+    actionStake: number;
   } {
     const liability = pos.entryLiability ?? (pos.betType === 'LAY'
       ? +(pos.entryStake * (pos.entryOdds - 1)).toFixed(2)
@@ -1521,9 +1723,11 @@ class BotEngine {
       ? Math.max(1, +(pos.entryStake * (pos.entryOdds - 1)).toFixed(2))
       : Math.max(1, pos.entryStake));
 
-    // If live position has no matched bet on MacBook365, DO NOT synthesize fake cashout
+    // If live position has no matched bet on Fairplay, DO NOT synthesize fake cashout
     if (!pos.isSimulated && pos.noExchangeBetFound) {
       return {
+        canCashout: false,
+        alreadyEqualized: false,
         pnl: 0,
         pnlPercent: 0,
         cashoutValue: 0,
@@ -1532,128 +1736,190 @@ class BotEngine {
         profitPercent: 0,
         lossPercent: 0,
         potentialProfit,
+        actionStake: 0,
       };
     }
 
     const evt = this.events.find((e) => e.eventId === pos.eventId);
     const mkt = evt?.markets?.find((m) => m.marketId === pos.marketId);
 
-    // Fallback if full 2-runner market is not available
-    if (!mkt || !mkt.runners || mkt.runners.length < 2) {
-      const counterBetType = pos.betType === 'BACK' ? 'LAY' : 'BACK';
-      const curOdds = this.findCurrentOdds(pos.eventId, pos.marketId, pos.runnerId, counterBetType) || pos.currentOdds;
+    const hasFreshOffer = Boolean(
+      !pos.isSimulated &&
+      pos.cashoutOfferUpdatedAt &&
+      Date.now() - pos.cashoutOfferUpdatedAt <= 15000 &&
+      pos.cashoutOfferRunnerId &&
+      pos.cashoutOfferSide &&
+      pos.cashoutOfferOdds &&
+      pos.cashoutOfferOdds >= 1.01 &&
+      pos.cashoutOfferStake &&
+      pos.cashoutOfferStake > 0
+    );
+
+    // Build fallback result helper (used when market quotes are missing/suspended)
+    const unquotableFallback = (curOdds?: number | null) => {
+      const safeOdds = curOdds && curOdds >= 1.01 ? curOdds : pos.currentOdds;
       const profitPct = potentialProfit > 0 ? +((pos.pnl / potentialProfit) * 100).toFixed(1) : 0;
       const lossPct = liability > 0 ? +((pos.pnl / liability) * 100).toFixed(1) : 0;
+      const cashoutVal = Math.max(0, +(liability + pos.pnl).toFixed(2));
       return {
+        canCashout: hasFreshOffer,
+        alreadyEqualized: false,
         pnl: pos.pnl,
         pnlPercent: pos.pnl >= 0 ? profitPct : lossPct,
-        cashoutValue: +(liability + pos.pnl).toFixed(2),
-        turboCashoutAmount: Math.max(0, +(liability + pos.pnl * 0.97).toFixed(2)),
-        opposingOdds: curOdds,
+        cashoutValue: cashoutVal,
+        turboCashoutAmount: cashoutVal,
+        opposingOdds: hasFreshOffer ? pos.cashoutOfferOdds! : safeOdds,
         profitPercent: profitPct,
         lossPercent: lossPct,
         potentialProfit,
+        actionRunnerId: hasFreshOffer ? pos.cashoutOfferRunnerId : undefined,
+        actionRunnerName: hasFreshOffer ? pos.cashoutOfferRunnerName : undefined,
+        actionBetType: hasFreshOffer ? pos.cashoutOfferSide : undefined,
+        actionOdds: hasFreshOffer ? pos.cashoutOfferOdds : undefined,
+        actionStake: hasFreshOffer ? pos.cashoutOfferStake! : 0,
       };
+    };
+
+    if (!mkt || !mkt.runners || mkt.runners.length < 2) {
+      const counterBetType = pos.betType === 'BACK' ? 'LAY' : 'BACK';
+      const curOdds = this.findCurrentOdds(pos.eventId, pos.marketId, pos.runnerId, counterBetType);
+      return unquotableFallback(curOdds);
     }
 
-    const runnerA = mkt.runners[0];
-    const runnerB = mkt.runners[1];
-    const isRunnerA = pos.runnerId === runnerA.runnerId;
+    let eqResult: EqualizeCashoutResult;
 
-    // 1. Calculate userRisk on each runner outcome (PA and PB)
-    let PA = 0;
-    let PB = 0;
+    if (mkt.runners.length === 2) {
+      const runnerA = mkt.runners[0];
+      const runnerB = mkt.runners[1];
+      const isRunnerA = String(pos.runnerId) === String(runnerA.runnerId);
+      const isRunnerB = String(pos.runnerId) === String(runnerB.runnerId);
 
-    // IF REAL EXCHANGE EXPOSURE IS AVAILABLE: Use exact King18 userRisk
-    if (!pos.isSimulated && pos.isRealExchangeRisk && pos.realPA !== undefined && pos.realPB !== undefined) {
-      PA = pos.realPA;
-      PB = pos.realPB;
-    } else {
-      // Simulation / paper bankroll calculation
-      if (pos.betType === 'BACK') {
-        if (isRunnerA) {
-          PA = (pos.entryOdds - 1) * pos.entryStake;
-          PB = -pos.entryStake;
-        } else {
-          PA = -pos.entryStake;
-          PB = (pos.entryOdds - 1) * pos.entryStake;
-        }
+      if (!isRunnerA && !isRunnerB) {
+        return unquotableFallback(null);
+      }
+
+      let PA = 0;
+      let PB = 0;
+      if (!pos.isSimulated && pos.isRealExchangeRisk && pos.realPA !== undefined && pos.realPB !== undefined) {
+        PA = pos.realPA;
+        PB = pos.realPB;
       } else {
-        // LAY bet
-        if (isRunnerA) {
-          PA = -(pos.entryOdds - 1) * pos.entryStake; // -liability
-          PB = +pos.entryStake;                       // +stake won if runner A loses
+        if (pos.betType === 'BACK') {
+          if (isRunnerA) {
+            PA = (pos.entryOdds - 1) * pos.entryStake;
+            PB = -pos.entryStake;
+          } else {
+            PA = -pos.entryStake;
+            PB = (pos.entryOdds - 1) * pos.entryStake;
+          }
         } else {
-          PA = +pos.entryStake;
-          PB = -(pos.entryOdds - 1) * pos.entryStake;
+          if (isRunnerA) {
+            PA = -(pos.entryOdds - 1) * pos.entryStake;
+            PB = +pos.entryStake;
+          } else {
+            PA = +pos.entryStake;
+            PB = -(pos.entryOdds - 1) * pos.entryStake;
+          }
         }
       }
-    }
 
-    // 2. Best available Back and Lay prices for runners
-    const bestBackA = runnerA.back?.[0]?.price ? Number(runnerA.back[0].price) : null;
-    const bestLayA = runnerA.lay?.[0]?.price ? Number(runnerA.lay[0].price) : null;
-    const bestBackB = runnerB.back?.[0]?.price ? Number(runnerB.back[0].price) : null;
-    const bestLayB = runnerB.lay?.[0]?.price ? Number(runnerB.lay[0].price) : null;
+      const bestBackA = runnerA.back?.[0]?.price ? Number(runnerA.back[0].price) : null;
+      const bestLayA = runnerA.lay?.[0]?.price ? Number(runnerA.lay[0].price) : null;
+      const bestBackB = runnerB.back?.[0]?.price ? Number(runnerB.back[0].price) : null;
+      const bestLayB = runnerB.lay?.[0]?.price ? Number(runnerB.lay[0].price) : null;
 
-    // 3. Exact King18 Hs() Cashout Formula:
-    let bestPnl = 0;
-    const cs = Math.abs(PB - PA);
-
-    if (cs <= 0.01) {
-      bestPnl = PA;
-    } else if (PA < PB) {
-      // Runner A outcome is worse than B -> Equalize by BACK A or LAY B
-      const pnlBackA = bestBackA && bestBackA > 0 ? PB - (cs / bestBackA) : -Infinity;
-      const pnlLayB = bestLayB && bestLayB > 0 ? PA + (cs / bestLayB) : -Infinity;
-      const maxVal = Math.max(pnlBackA, pnlLayB);
-      bestPnl = isFinite(maxVal) ? maxVal : 0;
+      eqResult = computeTwoRunnerCashout({
+        pa: PA,
+        pb: PB,
+        runnerAId: runnerA.runnerId,
+        runnerAName: runnerA.runnerName,
+        runnerBId: runnerB.runnerId,
+        runnerBName: runnerB.runnerName,
+        bestBackA,
+        bestLayA,
+        bestBackB,
+        bestLayB,
+      });
     } else {
-      // Runner B outcome is worse than A -> Equalize by BACK B or LAY A
-      const pnlBackB = bestBackB && bestBackB > 0 ? PA - (cs / bestBackB) : -Infinity;
-      const pnlLayA = bestLayA && bestLayA > 0 ? PB + (cs / bestLayA) : -Infinity;
-      const maxVal = Math.max(pnlBackB, pnlLayA);
-      bestPnl = isFinite(maxVal) ? maxVal : 0;
+      // 3+ runner markets (e.g. Football 1X2 Home / Draw / Away): equalize across ALL outcomes on pos.runnerId
+      const myRunner = mkt.runners.find((r) => String(r.runnerId) === String(pos.runnerId));
+      if (!myRunner) {
+        return unquotableFallback(null);
+      }
+      const pSelf =
+        !pos.isSimulated && pos.isRealExchangeRisk && pos.realPA !== undefined
+          ? pos.realPA
+          : pos.betType === 'BACK'
+            ? (pos.entryOdds - 1) * pos.entryStake
+            : -(pos.entryOdds - 1) * pos.entryStake;
+      const pOthers =
+        !pos.isSimulated && pos.isRealExchangeRisk && pos.realPB !== undefined
+          ? pos.realPB
+          : pos.betType === 'BACK'
+            ? -pos.entryStake
+            : +pos.entryStake;
+
+      const bestBackSelf = myRunner.back?.[0]?.price ? Number(myRunner.back[0].price) : null;
+      const bestLaySelf = myRunner.lay?.[0]?.price ? Number(myRunner.lay[0].price) : null;
+
+      eqResult = computeTwoRunnerCashout({
+        pa: pSelf,
+        pb: pOthers,
+        runnerAId: myRunner.runnerId,
+        runnerAName: myRunner.runnerName,
+        runnerBId: 'FIELD',
+        runnerBName: 'Field',
+        bestBackA: bestBackSelf,
+        bestLayA: bestLaySelf,
+        bestBackB: null,
+        bestLayB: null,
+      });
     }
 
-    const netPnl = +bestPnl.toFixed(2);
-    // Take Profit is calculated from the exact actual potential profit (max win):
-    // E.g., BACK ₹1000 @ 3.5 -> potential profit = ₹2500. 10% TP = ₹250
-    // Stop Loss is calculated from invested liability / risk:
-    // E.g., BACK ₹1000 @ 3.5 -> liability = ₹1000. 15% SL = -₹150
+    if (!eqResult.canCashout) {
+      return unquotableFallback(null);
+    }
+
+    const netPnl = eqResult.bestPnl;
     const profitPct = potentialProfit > 0 ? +((netPnl / potentialProfit) * 100).toFixed(1) : 0;
     const lossPct = liability > 0 ? +((netPnl / liability) * 100).toFixed(1) : 0;
     const pnlPct = netPnl >= 0 ? profitPct : lossPct;
-
-    // Total return to balance is invested liability + net cashout PnL
     const cashoutValue = Math.max(0, +(liability + netPnl).toFixed(2));
-    const turboCashout = Math.max(0, +(Math.min(PA, PB) * 0.97).toFixed(2));
 
-    const opposingOdds = isRunnerA
-      ? (pos.betType === 'BACK' ? (bestLayA || pos.entryOdds) : (bestBackA || pos.entryOdds))
-      : (pos.betType === 'BACK' ? (bestLayB || pos.entryOdds) : (bestBackB || pos.entryOdds));
+    const resolvedActionOdds = eqResult.actionOdds || (hasFreshOffer ? pos.cashoutOfferOdds! : pos.currentOdds);
 
     return {
+      canCashout: true,
+      alreadyEqualized: eqResult.alreadyEqualized,
       pnl: netPnl,
       pnlPercent: pnlPct,
       cashoutValue,
-      turboCashoutAmount: turboCashout,
-      opposingOdds,
+      turboCashoutAmount: cashoutValue,
+      opposingOdds: resolvedActionOdds,
       profitPercent: profitPct,
       lossPercent: lossPct,
       potentialProfit,
+      actionRunnerId: eqResult.actionRunnerId || (hasFreshOffer ? pos.cashoutOfferRunnerId : undefined),
+      actionRunnerName: eqResult.actionRunnerName || (hasFreshOffer ? pos.cashoutOfferRunnerName : undefined),
+      actionBetType: eqResult.actionBetType || (hasFreshOffer ? pos.cashoutOfferSide : undefined),
+      actionOdds: resolvedActionOdds,
+      actionStake: eqResult.actionStake > 0 ? eqResult.actionStake : (hasFreshOffer ? pos.cashoutOfferStake! : 0),
     };
   }
 
   // Evaluate Auto-Cashout for all open positions
   private async evaluateCashoutPositions() {
     for (const pos of this.positions) {
-      if (pos.marketCategory === 'CRICKET_RUNS') {
-        // Runs fancy cashout is based on session market status or rate delta
+      if (pos.marketCategory === 'CRICKET_RUNS' || pos.cashoutPending) {
         continue;
       }
 
       const res = this.calculateCashoutForPosition(pos);
+      if (!res.canCashout) {
+        // Keep last valid metrics visible if market temporarily suspended; do NOT trigger TP/SL on missing quotes
+        continue;
+      }
+
       pos.pnl = res.pnl;
       pos.pnlPercent = res.pnlPercent;
       pos.profitPercent = res.profitPercent;
@@ -1663,6 +1929,11 @@ class BotEngine {
       pos.realCashoutPnl = res.pnl;
       pos.turboCashoutValue = res.turboCashoutAmount;
       pos.currentOdds = res.opposingOdds;
+      if (res.actionRunnerId) pos.cashoutOfferRunnerId = res.actionRunnerId;
+      if (res.actionRunnerName) pos.cashoutOfferRunnerName = res.actionRunnerName;
+      if (res.actionBetType) pos.cashoutOfferSide = res.actionBetType;
+      if (res.actionOdds) pos.cashoutOfferOdds = res.actionOdds;
+      if (res.actionStake > 0) pos.cashoutOfferStake = res.actionStake;
 
       const liability = pos.entryLiability ?? (pos.betType === 'LAY'
         ? +(pos.entryStake * (pos.entryOdds - 1)).toFixed(2)
@@ -1829,55 +2100,89 @@ class BotEngine {
     return { success: true };
   }
 
-  // Execute Cashout (Emergency or Targeted)
+  // Execute Cashout (Fairplay Book Set Equalization or Direct Equalizing Hedge)
   async executeManualCashout(positionId: string, reason: string = 'MANUAL_USER_REQUEST') {
     const pos = this.positions.find((p) => p.id === positionId);
-    if (!pos) return;
+    if (!pos || pos.cashoutPending) return;
 
-    const isZeroFeeHedge = pos.cashoutMethod === 'ZERO_FEE_HEDGE';
-    const feeSaved = Math.max(0, +(pos.currentCashoutValue * 0.03).toFixed(2));
-    const counterBetType: 'BACK' | 'LAY' = pos.betType === 'BACK' ? 'LAY' : 'BACK';
-    const counterOdds = Math.max(1.01, pos.currentOdds);
-    const counterStake = Math.max(100, Math.round((pos.entryStake * pos.entryOdds) / counterOdds));
+    pos.cashoutPending = true;
+    pos.cashoutFailed = false;
+    pos.cashoutError = undefined;
+    this.notify();
 
-    if (!pos.isSimulated && this.wallet.jwtToken) {
-      let cashoutSuccess = false;
-      let cashoutErrMsg = '';
-      const evt = this.events.find((e) => e.eventId === pos.eventId);
-      const mkt = evt?.markets?.find((m) => m.marketId === pos.marketId);
-      const resolvedSportId = evt?.sportId || '4';
+    try {
+      const calc = this.calculateCashoutForPosition(pos);
+      if (calc.canCashout) {
+        pos.pnl = calc.pnl;
+        pos.pnlPercent = calc.pnlPercent;
+        pos.currentCashoutValue = calc.cashoutValue;
+        pos.realCashoutPnl = calc.pnl;
+        pos.turboCashoutValue = calc.turboCashoutAmount;
+        pos.currentOdds = calc.opposingOdds;
+      }
 
-      if (isZeroFeeHedge) {
-        // Zero-Fee Manual Counter-Hedging:
-        // Placing an exact counter-bet (LAY for BACK, BACK for LAY) locks in the hedge
-        // without the 3% exchange commission haircut!
-        const placeRes = await macbookApi.placeBet({
-          aid: this.wallet.aid,
-          sportId: resolvedSportId,
-          seriesId: '1',
-          eventId: pos.eventId,
-          eventName: pos.eventName,
-          marketId: pos.marketId,
-          marketName: pos.marketName,
-          marketType: pos.marketType || 'MO',
-          btype: mkt?.btype,
-          oddsType: mkt?.oddsType,
-          betDelay: mkt?.betDelay,
-          outcomeId: pos.runnerId,
-          outcomeDesc: pos.runnerName,
-          betType: counterBetType,
-          oddValue: counterOdds,
-          amount: counterStake,
-          token: this.wallet.jwtToken,
-          mcategory: pos.marketCategory,
-        });
+      const isDirectHedge = pos.cashoutMethod === 'ZERO_FEE_HEDGE';
+      let executedRunnerName = calc.actionRunnerName || pos.runnerName;
+      let executedBetType: 'BACK' | 'LAY' = calc.actionBetType || (pos.betType === 'BACK' ? 'LAY' : 'BACK');
+      let executedOdds = calc.actionOdds || Math.max(1.01, pos.currentOdds);
+      let executedStake = calc.actionStake || 0;
 
-        if (placeRes.success) {
+      if (!pos.isSimulated && this.wallet.jwtToken) {
+        let cashoutSuccess = false;
+        let cashoutErrMsg = '';
+        const evt = this.events.find((e) => e.eventId === pos.eventId);
+        const mkt = evt?.markets?.find((m) => m.marketId === pos.marketId);
+        const resolvedSportId = evt?.sportId || '4';
+
+        if (calc.alreadyEqualized) {
+          // Exposure on exchange is already equalized across outcomes
           cashoutSuccess = true;
           this.checkSessionAndBalance();
+        } else if (isDirectHedge) {
+          // Direct Equalizing Hedge: query Fairplay's exact server-side Book Set offer first (?justGetOffer=true)
+          const offerRes = await macbookApi.getCashoutOffer(pos.marketId, this.wallet.jwtToken, this.wallet.aid);
+          const hedgeRunnerId = offerRes.offer?.runnerId || calc.actionRunnerId;
+          executedRunnerName = offerRes.offer?.runnerName || executedRunnerName;
+          executedBetType = offerRes.offer?.side || executedBetType;
+          executedOdds = offerRes.offer?.price || executedOdds;
+          executedStake = offerRes.offer?.stake || executedStake;
+
+          if (!hedgeRunnerId || !executedOdds || executedOdds < 1.01 || !executedStake || executedStake <= 0) {
+            cashoutErrMsg = offerRes.error || 'No valid equalizing cashout quote available right now';
+          } else if (mkt?.minStake && executedStake < mkt.minStake) {
+            cashoutErrMsg = `Equalizing stake ₹${executedStake} is below market minimum stake ₹${mkt.minStake}`;
+          } else {
+            const placeRes = await macbookApi.placeBet({
+              aid: this.wallet.aid,
+              sportId: resolvedSportId,
+              seriesId: '1',
+              eventId: pos.eventId,
+              eventName: pos.eventName,
+              marketId: pos.marketId,
+              marketName: pos.marketName,
+              marketType: pos.marketType || 'MO',
+              btype: mkt?.btype,
+              oddsType: mkt?.oddsType,
+              betDelay: mkt?.betDelay,
+              outcomeId: hedgeRunnerId,
+              outcomeDesc: executedRunnerName,
+              betType: executedBetType,
+              oddValue: executedOdds,
+              amount: executedStake,
+              token: this.wallet.jwtToken,
+              mcategory: pos.marketCategory,
+            });
+
+            if (placeRes.success) {
+              cashoutSuccess = true;
+              this.checkSessionAndBalance();
+            } else {
+              cashoutErrMsg = placeRes.error || 'Equalizing hedge rejected by Fairplay';
+            }
+          }
         } else {
-          // If exchange rejects counter bet, fall back to /exchange/order/cashout
-          const fallbackRes = await macbookApi.executeCashout({
+          // Default: Native Fairplay Cashout (GET /exchange/order/cashout?marketId=...) — Book Set equalization
+          const res = await macbookApi.executeCashout({
             aid: this.wallet.aid,
             sportId: resolvedSportId,
             eventId: pos.eventId,
@@ -1886,116 +2191,100 @@ class BotEngine {
             btype: mkt?.btype,
             oddsType: mkt?.oddsType,
             betDelay: mkt?.betDelay,
-            runnerId: pos.runnerId,
-            runnerName: pos.runnerName,
-            betType: pos.betType,
-            stake: counterStake,
-            price: counterOdds,
+            cashoutMethod: pos.cashoutMethod,
             token: this.wallet.jwtToken,
           });
-          cashoutSuccess = fallbackRes.success;
-          cashoutErrMsg = fallbackRes.error || placeRes.error || 'Hedge rejected';
+          cashoutSuccess = res.success;
+          cashoutErrMsg = res.error || 'Fairplay cashout rejected';
+          if (cashoutSuccess) {
+            this.checkSessionAndBalance();
+          }
         }
+
+        if (!cashoutSuccess) {
+          pos.autoCashoutEnabled = false;
+          pos.cashoutFailed = true;
+          pos.cashoutError = cashoutErrMsg;
+          await storageService.savePositions(this.positions);
+          this.addLog({
+            type: 'ERROR',
+            title: `Cashout Failed: ${pos.runnerName}`,
+            details: `${pos.cashoutError}. Auto-cashout paused for this position.`,
+            isSimulated: false,
+          });
+          this.notify();
+          return;
+        }
+      }
+
+      // Profit calculation & simulated wallet return
+      if (pos.isSimulated) {
+        const liability = pos.entryLiability ?? (pos.betType === 'LAY'
+          ? +(pos.entryStake * (pos.entryOdds - 1)).toFixed(2)
+          : pos.entryStake);
+
+        this.wallet.availableBalance = +(this.wallet.availableBalance + pos.currentCashoutValue).toFixed(2);
+        this.wallet.exposure = Math.max(0, +(this.wallet.exposure - liability).toFixed(2));
+        this.wallet.balance = +(this.wallet.availableBalance + this.wallet.exposure).toFixed(2);
+        await storageService.saveWallet(this.wallet);
+      }
+
+      this.positions = this.positions.filter((p) => p.id !== positionId);
+      await storageService.savePositions(this.positions);
+
+      const logTitle = isDirectHedge
+        ? `💎 Direct Equalize Hedge: ${executedRunnerName}`
+        : `⚡ Fairplay Cashout Executed: ${pos.runnerName}`;
+
+      const logDetails = isDirectHedge
+        ? `Equalized via ${executedBetType} ${executedRunnerName} @ ${executedOdds.toFixed(2)} (Stake ₹${executedStake}) | Net P&L: ${pos.pnl >= 0 ? '+' : ''}₹${pos.pnl} | Trigger: ${reason}`
+        : `Book Set Equalized | Returned: ₹${pos.currentCashoutValue} | Net P&L: ${pos.pnl >= 0 ? '+' : ''}₹${pos.pnl} (${pos.pnlPercent}%) | Trigger: ${reason}`;
+
+      this.addLog({
+        type: 'CASHOUT_TRIGGER',
+        title: logTitle,
+        details: logDetails,
+        isSimulated: pos.isSimulated,
+        pnl: pos.pnl,
+      });
+
+      // Sound chime & Telegram cashout alert
+      if (pos.pnl >= 0) {
+        soundService.playCashoutWin();
       } else {
-        // Standard Speed Cashout via /exchange/order/cashout
-        const res = await macbookApi.executeCashout({
-          aid: this.wallet.aid,
-          sportId: resolvedSportId,
-          eventId: pos.eventId,
-          marketId: pos.marketId,
-          marketType: pos.marketType || 'MO',
-          btype: mkt?.btype,
-          oddsType: mkt?.oddsType,
-          betDelay: mkt?.betDelay,
-          runnerId: pos.runnerId,
+        soundService.playCashoutLoss();
+      }
+
+      if (isDirectHedge) {
+        telegramService.notifyZeroFeeHedge({
+          eventName: pos.eventName,
+          runnerName: executedRunnerName,
+          counterBetType: executedBetType,
+          counterOdds: executedOdds,
+          counterStake: executedStake,
+          feeSaved: 0,
+          pnl: pos.pnl,
+          isSimulated: pos.isSimulated,
+        });
+      } else {
+        telegramService.notifyCashout({
+          eventName: pos.eventName,
           runnerName: pos.runnerName,
-          betType: pos.betType,
-          stake: counterStake,
-          price: counterOdds,
-          token: this.wallet.jwtToken,
+          pnl: pos.pnl,
+          pnlPercent: pos.pnlPercent,
+          cashoutValue: pos.currentCashoutValue,
+          reason,
+          isSimulated: pos.isSimulated,
         });
-        cashoutSuccess = res.success;
-        cashoutErrMsg = res.error || 'Fairplay cashout rejected';
       }
 
-      if (!cashoutSuccess) {
-        pos.autoCashoutEnabled = false;
-        pos.cashoutFailed = true;
-        pos.cashoutError = cashoutErrMsg;
-        await storageService.savePositions(this.positions);
-        this.addLog({
-          type: 'ERROR',
-          title: `Cashout Failed: ${pos.runnerName}`,
-          details: `${pos.cashoutError}. Auto-cashout paused for this position.`,
-          isSimulated: false,
-        });
-        this.notify();
-        return;
+      this.notify();
+    } finally {
+      const stillOpen = this.positions.find((p) => p.id === positionId);
+      if (stillOpen) {
+        stillOpen.cashoutPending = false;
       }
     }
-
-    // Profit calculation & simulated wallet return
-    if (pos.isSimulated) {
-      const liability = pos.entryLiability ?? (pos.betType === 'LAY'
-        ? +(pos.entryStake * (pos.entryOdds - 1)).toFixed(2)
-        : pos.entryStake);
-
-      this.wallet.availableBalance = +(this.wallet.availableBalance + pos.currentCashoutValue).toFixed(2);
-      this.wallet.exposure = Math.max(0, +(this.wallet.exposure - liability).toFixed(2));
-      this.wallet.balance = +(this.wallet.availableBalance + this.wallet.exposure).toFixed(2);
-      await storageService.saveWallet(this.wallet);
-    }
-
-    this.positions = this.positions.filter((p) => p.id !== positionId);
-    await storageService.savePositions(this.positions);
-
-    const logTitle = isZeroFeeHedge
-      ? `💎 Zero-Fee Counter-Hedge: ${pos.runnerName}`
-      : `⚡ Cashout Executed: ${pos.runnerName}`;
-
-    const logDetails = isZeroFeeHedge
-      ? `Hedged via ${counterBetType} @ ${counterOdds.toFixed(2)} (Stake ₹${counterStake}) | P&L: ${pos.pnl >= 0 ? '+' : ''}₹${pos.pnl} | Saved ₹${feeSaved} (3% Fee Haircut Bypassed) | Trigger: ${reason}`
-      : `Returned: ₹${pos.currentCashoutValue} | Real Cashout P&L: ${pos.pnl >= 0 ? '+' : ''}₹${pos.pnl} (${pos.pnlPercent}%) | Trigger: ${reason}`;
-
-    this.addLog({
-      type: 'CASHOUT_TRIGGER',
-      title: logTitle,
-      details: logDetails,
-      isSimulated: pos.isSimulated,
-      pnl: pos.pnl,
-    });
-
-    // Sound chime & Telegram cashout alert
-    if (pos.pnl >= 0) {
-      soundService.playCashoutWin();
-    } else {
-      soundService.playCashoutLoss();
-    }
-
-    if (isZeroFeeHedge) {
-      telegramService.notifyZeroFeeHedge({
-        eventName: pos.eventName,
-        runnerName: pos.runnerName,
-        counterBetType,
-        counterOdds,
-        counterStake,
-        feeSaved,
-        pnl: pos.pnl,
-        isSimulated: pos.isSimulated,
-      });
-    } else {
-      telegramService.notifyCashout({
-        eventName: pos.eventName,
-        runnerName: pos.runnerName,
-        pnl: pos.pnl,
-        pnlPercent: pos.pnlPercent,
-        cashoutValue: pos.currentCashoutValue,
-        reason,
-        isSimulated: pos.isSimulated,
-      });
-    }
-
-    this.notify();
   }
 
   // Add or update Auto-Cashout settings for an active/triggered position
@@ -2024,7 +2313,7 @@ class BotEngine {
           stopLossPercent: config.stopLossPercent !== undefined ? config.stopLossPercent : pos.stopLossPercent,
           trailingStopLossEnabled: config.trailingStopLossEnabled !== undefined ? config.trailingStopLossEnabled : pos.trailingStopLossEnabled,
           trailingDistancePercent: config.trailingDistancePercent !== undefined ? config.trailingDistancePercent : pos.trailingDistancePercent,
-          cashoutMethod: config.cashoutMethod || pos.cashoutMethod || 'SPEED_CASHOUT',
+          cashoutMethod: config.cashoutMethod || pos.cashoutMethod || 'FAIRPLAY_CASHOUT',
         };
       }
       return pos;
@@ -2049,7 +2338,7 @@ class BotEngine {
     if (configuredPos?.autoCashoutEnabled && (isTpOn || isSlOn)) {
       const tpPart = isTpOn ? `TP +${tpPercent}% (+₹${projectedTp})` : 'TP: OFF';
       const slPart = isSlOn ? `SL -${slPercent}% (${projectedSl})` : 'SL: OFF';
-      protectionSummary = `Protection Armed: ${tpPart} | ${slPart} | Trailing SL: ${configuredPos.trailingStopLossEnabled ? 'ON' : 'OFF'} (${configuredPos.cashoutMethod === 'ZERO_FEE_HEDGE' ? 'Zero-Fee Hedge' : 'Speed Cash'})`;
+      protectionSummary = `Protection Armed: ${tpPart} | ${slPart} | Trailing SL: ${configuredPos.trailingStopLossEnabled ? 'ON' : 'OFF'} (${configuredPos.cashoutMethod === 'ZERO_FEE_HEDGE' ? 'Direct Hedge' : 'Fairplay Cashout'})`;
     }
 
     this.addLog({

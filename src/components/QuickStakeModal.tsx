@@ -185,7 +185,7 @@ export const QuickStakeModal: React.FC<QuickStakeModalProps> = ({
         stopLossEnabled,
         targetProfitPercent: takeProfitEnabled ? tp : undefined,
         stopLossPercent: stopLossEnabled ? sl : undefined,
-        cashoutMethod: 'SPEED_CASHOUT',
+        cashoutMethod: 'FAIRPLAY_CASHOUT',
       });
 
       if (!res.success) {
@@ -300,7 +300,7 @@ export const QuickStakeModal: React.FC<QuickStakeModalProps> = ({
         stopLossEnabled,
         targetProfitPercent: takeProfitEnabled ? tp : undefined,
         stopLossPercent: stopLossEnabled ? sl : undefined,
-        cashoutMethod: 'SPEED_CASHOUT',
+        cashoutMethod: 'FAIRPLAY_CASHOUT',
         isSimulated: wallet.isSimulationMode,
         status: 'WATCHING',
         createdAt: Date.now(),

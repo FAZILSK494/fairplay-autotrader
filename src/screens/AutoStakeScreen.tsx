@@ -191,7 +191,7 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
   const [targetProfitPercent, setTargetProfitPercent] = useState<string>('25');
   const [stopLossPercent, setStopLossPercent] = useState<string>('15');
   const [trailingStopLossEnabled, setTrailingStopLossEnabled] = useState<boolean>(false);
-  const [cashoutMethod, setCashoutMethod] = useState<CashoutMethod>('SPEED_CASHOUT');
+  const [cashoutMethod, setCashoutMethod] = useState<CashoutMethod>('FAIRPLAY_CASHOUT');
 
   const autoCashoutAttached = takeProfitEnabled || stopLossEnabled;
 
@@ -419,7 +419,7 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
         stopLossEnabled,
         targetProfitPercent: takeProfitEnabled ? tp : undefined,
         stopLossPercent: stopLossEnabled ? sl : undefined,
-        cashoutMethod: 'SPEED_CASHOUT',
+        cashoutMethod,
       });
 
       if (!res.success) {
@@ -1349,16 +1349,16 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
                       <TouchableOpacity
                         style={[
                           styles.cashoutMethodChip,
-                          cashoutMethod === 'SPEED_CASHOUT' && styles.cashoutMethodChipActive
+                          cashoutMethod !== 'ZERO_FEE_HEDGE' && styles.cashoutMethodChipActive
                         ]}
-                        onPress={() => setCashoutMethod('SPEED_CASHOUT')}
+                        onPress={() => setCashoutMethod('FAIRPLAY_CASHOUT')}
                       >
-                        <Ionicons name="flash" size={11} color={cashoutMethod === 'SPEED_CASHOUT' ? '#ffcc00' : Colors.textMuted} />
+                        <Ionicons name="flash" size={11} color={cashoutMethod !== 'ZERO_FEE_HEDGE' ? '#ffcc00' : Colors.textMuted} />
                         <Text style={[
                           styles.cashoutMethodChipText,
-                          cashoutMethod === 'SPEED_CASHOUT' && styles.cashoutMethodChipTextActive
+                          cashoutMethod !== 'ZERO_FEE_HEDGE' && styles.cashoutMethodChipTextActive
                         ]}>
-                          SPEED (3% Fee)
+                          FAIRPLAY CASHOUT
                         </Text>
                       </TouchableOpacity>
 
@@ -1374,7 +1374,7 @@ export const AutoStakeScreen: React.FC<AutoStakeProps> = ({
                           styles.cashoutMethodChipText,
                           cashoutMethod === 'ZERO_FEE_HEDGE' && { color: '#38bdf8', fontWeight: '900' }
                         ]}>
-                          💎 ZERO-FEE HEDGE
+                          💎 DIRECT HEDGE
                         </Text>
                       </TouchableOpacity>
                     </View>
